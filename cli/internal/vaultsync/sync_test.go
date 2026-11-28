@@ -404,7 +404,8 @@ func TestPartialFailureContinues(t *testing.T) {
 	if !res.Failed {
 		t.Fatal("Failed = false")
 	}
-	if len(res.Warnings) != 1 || !strings.HasPrefix(res.Warnings[0], "! "+bad+": ") {
+	if len(res.Warnings) != 2 || !strings.HasPrefix(res.Warnings[0], "! "+bad+": ") ||
+		res.Warnings[1] != "! skipping removals this run until all declared plugins are installed" {
 		t.Fatalf("Warnings = %q", res.Warnings)
 	}
 	if want := []string{"+ dataview 0.5.70"}; !reflect.DeepEqual(res.Lines, want) {

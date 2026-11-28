@@ -234,7 +234,7 @@ func plan(ctx context.Context, m mise.Runner, v *vault.Vault, backend string, re
 
 	var actions []action
 	toolByID := map[string]string{}
-	unresolved, notInstalled := false, false
+	unresolved, blocked := false, false // blocked: a declared tool is not installed or has an unknown plugin id
 	for _, tool := range sortedKeys(declared) {
 		entry, ok := firstInVault(entries[tool], v.Root)
 		if !ok {
@@ -245,7 +245,7 @@ func plan(ctx context.Context, m mise.Runner, v *vault.Vault, backend string, re
 		}
 		if !entry.Installed {
 			res.Warnings = append(res.Warnings, fmt.Sprintf("! %s: not installed — run mise install", tool))
-			notInstalled = true
+			blocked = true
 			continue
 		}
 		id, err := vault.ReadManifestID(entry.InstallPath)
@@ -255,6 +255,7 @@ func plan(ctx context.Context, m mise.Runner, v *vault.Vault, backend string, re
 		if err != nil {
 			res.Warnings = append(res.Warnings, fmt.Sprintf("! %s: %v", tool, err))
 			res.Failed = true
+			blocked = true // plugin id unknown: cannot tell which record entry it maps to
 			continue
 		}
 		if other, dup := toolByID[id]; dup {
@@ -268,7 +269,7 @@ func plan(ctx context.Context, m mise.Runner, v *vault.Vault, backend string, re
 		}
 		actions = append(actions, a)
 	}
-	if unresolved || notInstalled {
+	if unresolved || blocked {
 		if !unresolved {
 			res.Warnings = append(res.Warnings,
 				"! skipping removals this run until all declared plugins are installed")

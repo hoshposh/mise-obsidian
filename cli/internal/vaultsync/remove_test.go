@@ -321,3 +321,28 @@ func TestDryRunRemovalWritesNothing(t *testing.T) {
 		t.Fatal("vault changed during dry run")
 	}
 }
+
+func TestSwitchToUnidentifiableKeyKeepsOldFiles(t *testing.T) {
+	keyA, keyB := "obsidian:dataview", "obsidian:github:blacksmithgu/obsidian-dataview"
+	e := newEnv(t, keyA)
+	e.install(keyA, "dataview", "dataview", "0.5.70", false)
+	e.mustSync()
+	e.dropTools(keyB)
+	dir := e.install(keyB, "dataview-b", "dataview", "0.5.70", false)
+	delete(e.run.tools, keyA)
+	writeFile(t, filepath.Join(dir, "manifest.json"), `{"version":"0.5.68"}`)
+	res := e.mustSync()
+	if !res.Failed || res.Changed || len(res.Lines) != 0 {
+		t.Fatalf("unexpected result %+v", res)
+	}
+	if len(res.Warnings) != 2 || !strings.HasPrefix(res.Warnings[0], "! "+keyB+": ") ||
+		res.Warnings[1] != "! skipping removals this run until all declared plugins are installed" {
+		t.Fatalf("Warnings = %q", res.Warnings)
+	}
+	if !exists(e.pluginFile("dataview", "main.js")) || !exists(e.pluginFile("dataview", "manifest.json")) {
+		t.Fatal("old plugin files removed")
+	}
+	if _, ok := e.record().Plugins["dataview"]; !ok {
+		t.Fatal("record entry dropped")
+	}
+}

@@ -4,12 +4,43 @@ package e2e
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
+
+// binDir holds the obsidian-mise binary built by TestMain. It is prepended to
+// the sandbox PATH so mise hooks can run it.
+var binDir string
+
+func TestMain(m *testing.M) {
+	os.Exit(runTests(m))
+}
+
+func runTests(m *testing.M) int {
+	dir, err := os.MkdirTemp("", "obsidian-mise-e2e-bin-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer os.RemoveAll(dir)
+	exe := "obsidian-mise"
+	if runtime.GOOS == "windows" {
+		exe += ".exe"
+	}
+	build := exec.Command("go", "build", "-o", filepath.Join(dir, exe), "./cmd/obsidian-mise")
+	build.Dir = ".."
+	if out, err := build.CombinedOutput(); err != nil {
+		fmt.Fprintf(os.Stderr, "build obsidian-mise: %v\n%s", err, out)
+		return 1
+	}
+	binDir = dir
+	return m.Run()
+}
 
 // Sandbox runs the real mise with its data, cache, state and global config
 // confined to a temp dir, the obsidian backend linked from this repo, and the
@@ -48,6 +79,8 @@ func newSandbox(t *testing.T, f *Fixture) *Sandbox {
 		"MISE_TRUSTED_CONFIG_PATHS":   root,
 		"MISE_OBSIDIAN_REGISTRY_BASE": f.URL(),
 		"MISE_OBSIDIAN_GITHUB_API":    f.URL(),
+		"MISE_LOCKFILE":               "1",
+		"PATH":                        binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"GITHUB_TOKEN":                "",
 		"GH_TOKEN":                    "",
 	}}
@@ -97,6 +130,9 @@ func (s *Sandbox) environ() []string {
 		k, _, _ := strings.Cut(kv, "=")
 		if _, overridden := s.env[k]; overridden {
 			continue
+		}
+		if runtime.GOOS == "windows" && strings.EqualFold(k, "PATH") {
+			continue // the sandbox sets PATH; Windows spells it "Path"
 		}
 		if strings.HasPrefix(k, "MISE_") || strings.HasPrefix(k, "__MISE_") {
 			continue

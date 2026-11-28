@@ -1,0 +1,292 @@
+// Package vaultsync copies Obsidian plugin files from mise's install store
+// into a vault and keeps the vault's managed-plugin record up to date.
+package vaultsync
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+
+	"mise-obsidian/cli/internal/mise"
+	"mise-obsidian/cli/internal/vault"
+)
+
+// Options configures a sync run.
+type Options struct {
+	Vault   string
+	Backend string // defaults to "obsidian"
+	// DryRun and AllowNoLock are reserved for lock enforcement and dry runs.
+	DryRun      bool
+	AllowNoLock bool
+}
+
+// Result is the outcome of a sync run. Lines go to stdout, Warnings to stderr.
+// Failed means some plugin failed while others were still processed.
+type Result struct {
+	Lines    []string
+	Warnings []string
+	Changed  bool
+	Failed   bool
+}
+
+type actionKind int
+
+const (
+	actInstall actionKind = iota // new plugin: copy and enable
+	actUpdate                    // recorded plugin, version changed
+	actRestore                   // recorded plugin, files differ from record
+	actAdopt                     // unrecorded plugin with release files on disk
+)
+
+// action is one planned change to a single plugin folder.
+type action struct {
+	kind       actionKind
+	tool       string
+	id         string
+	srcDir     string
+	version    string
+	oldVersion string // actUpdate only
+}
+
+// Run syncs the declared plugins into the vault. A non-nil error is fatal and
+// means nothing was written. Per-plugin problems are reported in the Result.
+func Run(ctx context.Context, m mise.Runner, opts Options) (Result, error) {
+	backend := opts.Backend
+	if backend == "" {
+		backend = "obsidian"
+	}
+
+	v, err := vault.Open(opts.Vault)
+	if err != nil {
+		return Result{}, err
+	}
+	enabled, err := v.LoadEnabled()
+	if err != nil {
+		return Result{}, err
+	}
+	record, err := v.LoadRecord()
+	if err != nil {
+		return Result{}, err
+	}
+
+	var res Result
+	actions, err := plan(ctx, m, v, backend, record, &res)
+	if err != nil {
+		return Result{}, err
+	}
+
+	// Apply phase: the first write happens here.
+	enabledChanged := false
+	for _, a := range actions {
+		entry, err := apply(v, a, record)
+		if err != nil {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("! %s: %v", a.id, err))
+			res.Failed = true
+			continue
+		}
+		record.Plugins[a.id] = entry
+		res.Changed = true
+		switch a.kind {
+		case actInstall:
+			res.Lines = append(res.Lines, fmt.Sprintf("+ %s %s", a.id, a.version))
+			if !slices.Contains(enabled, a.id) {
+				enabled = append(enabled, a.id)
+				enabledChanged = true
+			}
+		case actUpdate:
+			res.Lines = append(res.Lines, fmt.Sprintf("~ %s %s → %s", a.id, a.oldVersion, a.version))
+		case actRestore:
+			res.Warnings = append(res.Warnings,
+				fmt.Sprintf("! %s: files changed outside mise; restored %s", a.id, a.version))
+		case actAdopt:
+			res.Lines = append(res.Lines,
+				fmt.Sprintf("+ %s %s (adopted hand-installed copy)", a.id, a.version))
+		}
+	}
+
+	// Enabled list first: if the record save then fails, the next run adopts
+	// the files instead of leaving a plugin that was never enabled.
+	if enabledChanged {
+		if err := v.SaveEnabled(enabled); err != nil {
+			return res, err
+		}
+	}
+	if res.Changed {
+		if err := v.SaveRecord(record); err != nil {
+			return res, err
+		}
+	}
+	return res, nil
+}
+
+// plan resolves the declared tools and decides, without writing anything,
+// what to do for each plugin. Problems with individual tools are appended to
+// res as warnings; a duplicate plugin id is fatal.
+func plan(ctx context.Context, m mise.Runner, v *vault.Vault, backend string, record vault.Record, res *Result) ([]action, error) {
+	declared, err := mise.DeclaredTools(v.Root, backend)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := m.LsCurrent(ctx, v.Root)
+	if err != nil {
+		return nil, err
+	}
+
+	tools := make([]string, 0, len(declared))
+	for tool := range declared {
+		tools = append(tools, tool)
+	}
+	sort.Strings(tools)
+
+	var actions []action
+	toolByID := map[string]string{}
+	for _, tool := range tools {
+		entry, ok := firstInVault(entries[tool], v.Root)
+		if !ok {
+			continue
+		}
+		if !entry.Installed {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("! %s: not installed — run mise install", tool))
+			continue
+		}
+		id, err := vault.ReadManifestID(entry.InstallPath)
+		if err == nil {
+			err = checkPluginID(id)
+		}
+		if err != nil {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("! %s: %v", tool, err))
+			res.Failed = true
+			continue
+		}
+		if other, dup := toolByID[id]; dup {
+			return nil, fmt.Errorf("tools %s and %s both install plugin %q", other, tool, id)
+		}
+		toolByID[id] = tool
+
+		a := action{tool: tool, id: id, srcDir: entry.InstallPath, version: entry.Version}
+		if !decide(v, record, &a) {
+			continue
+		}
+		actions = append(actions, a)
+	}
+	return actions, nil
+}
+
+// firstInVault returns the first entry whose config source lives in vaultRoot.
+func firstInVault(entries []mise.ToolEntry, vaultRoot string) (mise.ToolEntry, bool) {
+	for _, e := range entries {
+		if mise.SourceInDir(e.Source.Path, vaultRoot) {
+			return e, true
+		}
+	}
+	return mise.ToolEntry{}, false
+}
+
+// checkPluginID rejects ids that are not a single safe path component, since
+// the id names the plugin folder inside the vault.
+func checkPluginID(id string) error {
+	if id == "." || id == ".." || strings.ContainsAny(id, "/\\\x00") {
+		return fmt.Errorf("unsafe plugin id %q in manifest.json", id)
+	}
+	return nil
+}
+
+// decide sets a.kind and reports whether the plugin needs any change.
+func decide(v *vault.Vault, record vault.Record, a *action) bool {
+	dir := v.PluginDir(a.id)
+	rec, recorded := record.Plugins[a.id]
+	if recorded {
+		if rec.Version != a.version {
+			a.kind, a.oldVersion = actUpdate, rec.Version
+			return true
+		}
+		if matchesRecord(dir, rec) {
+			return false
+		}
+		a.kind = actRestore
+		return true
+	}
+	if hasReleaseFiles(dir) {
+		a.kind = actAdopt
+	} else {
+		a.kind = actInstall
+	}
+	return true
+}
+
+// matchesRecord reports whether every file in the record exists in dir with
+// the recorded hash. Names that are not release files never match.
+func matchesRecord(dir string, rec vault.RecordEntry) bool {
+	for name, want := range rec.Files {
+		if !slices.Contains(vault.ReleaseFiles, name) {
+			return false
+		}
+		got, err := vault.HashFile(filepath.Join(dir, name))
+		if err != nil || got != want {
+			return false
+		}
+	}
+	return true
+}
+
+// hasReleaseFiles reports whether dir holds main.js or manifest.json.
+func hasReleaseFiles(dir string) bool {
+	return exists(filepath.Join(dir, "main.js")) || exists(filepath.Join(dir, "manifest.json"))
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// apply copies a's release files into the vault, removes recorded files the
+// new version no longer ships, and returns the new record entry.
+func apply(v *vault.Vault, a action, record vault.Record) (vault.RecordEntry, error) {
+	shipped := map[string]bool{}
+	for _, name := range vault.ReleaseFiles {
+		if exists(filepath.Join(a.srcDir, name)) {
+			shipped[name] = true
+		}
+	}
+	// Validate before writing anything so a broken store entry changes nothing.
+	for _, name := range []string{"main.js", "manifest.json"} {
+		if !shipped[name] {
+			return vault.RecordEntry{}, fmt.Errorf("%s missing from %s", name, a.srcDir)
+		}
+	}
+
+	dir := v.PluginDir(a.id)
+	files := map[string]string{}
+	for _, name := range vault.ReleaseFiles {
+		if !shipped[name] {
+			continue
+		}
+		dst := filepath.Join(dir, name)
+		if err := vault.CopyAtomic(filepath.Join(a.srcDir, name), dst); err != nil {
+			return vault.RecordEntry{}, err
+		}
+		hash, err := vault.HashFile(dst)
+		if err != nil {
+			return vault.RecordEntry{}, err
+		}
+		files[name] = hash
+	}
+
+	if a.kind == actUpdate {
+		// Only release-file names are ever deleted, whatever the record says.
+		for _, name := range vault.ReleaseFiles {
+			if _, was := record.Plugins[a.id].Files[name]; !was || shipped[name] {
+				continue
+			}
+			if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return vault.RecordEntry{}, err
+			}
+		}
+	}
+	return vault.RecordEntry{Tool: a.tool, Version: a.version, Files: files}, nil
+}

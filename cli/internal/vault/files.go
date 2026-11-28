@@ -29,13 +29,30 @@ func HashFile(path string) (string, error) {
 
 // CopyAtomic copies src to dst via a temp file in dst's directory, then
 // renames it over dst. Parent directories are created as needed.
-func CopyAtomic(src, dst string) (err error) {
+func CopyAtomic(src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
+	return writeAtomic(dst, func(w io.Writer) error {
+		_, err := io.Copy(w, in)
+		return err
+	})
+}
 
+// writeFileAtomic writes data to path via a temp file in path's directory,
+// then renames it over path. Parent directories are created as needed.
+func writeFileAtomic(path string, data []byte) error {
+	return writeAtomic(path, func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	})
+}
+
+// writeAtomic fills a temp file in dst's directory via fill, then renames it
+// over dst. On any failure the temp file is removed and dst is untouched.
+func writeAtomic(dst string, fill func(io.Writer) error) (err error) {
 	dir := filepath.Dir(dst)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -50,7 +67,7 @@ func CopyAtomic(src, dst string) (err error) {
 			os.Remove(tmp.Name())
 		}
 	}()
-	if _, err = io.Copy(tmp, in); err != nil {
+	if err = fill(tmp); err != nil {
 		return err
 	}
 	if err = tmp.Chmod(0o644); err != nil {

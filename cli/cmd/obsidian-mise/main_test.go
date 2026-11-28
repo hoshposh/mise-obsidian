@@ -14,9 +14,13 @@ import (
 
 type fakeRunner struct {
 	tools map[string][]mise.ToolEntry
+	onLs  func() // optional hook, runs when mise is queried (after the vault's state files are loaded)
 }
 
 func (f *fakeRunner) LsCurrent(ctx context.Context, dir string) (map[string][]mise.ToolEntry, error) {
+	if f.onLs != nil {
+		f.onLs()
+	}
 	return f.tools, nil
 }
 
@@ -40,7 +44,7 @@ func newVault(t *testing.T, tools []string, broken ...string) (string, *fakeRunn
 	}
 	var toml, lock strings.Builder
 	toml.WriteString("[tools]\n")
-	run := &fakeRunner{tools: map[string][]mise.ToolEntry{}}
+	runner := &fakeRunner{tools: map[string][]mise.ToolEntry{}}
 	for i, tool := range tools {
 		fmt.Fprintf(&toml, "%q = \"latest\"\n", tool)
 		fmt.Fprintf(&lock, "[[tools.%q]]\nversion = \"1\"\n\n", tool)
@@ -50,7 +54,7 @@ func newVault(t *testing.T, tools []string, broken ...string) (string, *fakeRunn
 			writeFile(t, filepath.Join(dir, "main.js"), "main "+id)
 		}
 		writeFile(t, filepath.Join(dir, "manifest.json"), fmt.Sprintf(`{"id":%q}`, id))
-		run.tools[tool] = []mise.ToolEntry{{
+		runner.tools[tool] = []mise.ToolEntry{{
 			Version:     "1.0.0",
 			InstallPath: dir,
 			Source:      mise.Source{Type: "mise.toml", Path: filepath.Join(root, "mise.toml")},
@@ -60,7 +64,7 @@ func newVault(t *testing.T, tools []string, broken ...string) (string, *fakeRunn
 	}
 	writeFile(t, filepath.Join(root, "mise.toml"), toml.String())
 	writeFile(t, filepath.Join(root, "mise.lock"), lock.String())
-	return root, run
+	return root, runner
 }
 
 func contains(list []string, s string) bool {
@@ -199,21 +203,13 @@ func TestSyncPartialFailureExit1(t *testing.T) {
 }
 
 func TestSyncPrintsResultBeforeFatalError(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("directory permissions do not bind root")
-	}
 	root, m := newVault(t, []string{"obsidian:a"})
-	// Plugin files can be copied, but saving community-plugins.json (which
-	// lives in .obsidian itself) fails, so Run returns a populated Result and an error.
-	pluginsDir := filepath.Join(root, ".obsidian", "plugins")
-	if err := os.MkdirAll(pluginsDir, 0o755); err != nil {
-		t.Fatal(err)
+	// After sync has loaded community-plugins.json (absent), put a non-empty
+	// directory in its place. Plugin files copy fine, then SaveEnabled fails,
+	// so Run returns a populated Result together with an error. Works on every OS.
+	m.onLs = func() {
+		writeFile(t, filepath.Join(root, ".obsidian", "community-plugins.json", "x"), "")
 	}
-	obsidianDir := filepath.Join(root, ".obsidian")
-	if err := os.Chmod(obsidianDir, 0o555); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Chmod(obsidianDir, 0o755) })
 
 	code, out, errOut := runCLI(t, m, "sync", "--vault", root)
 	if code != 1 {

@@ -57,10 +57,18 @@ mise install
 `mise.lock` is required. It makes `latest` resolve to the same version on every machine that
 shares the vault. `obsidian-mise sync` refuses to run without it (single-machine users can pass
 `--allow-no-lock` to the hook), and it also fails if a declared `obsidian:` plugin is missing
-from the lock.
+from the lock. That second check runs only when you run `obsidian-mise sync` by hand: the hook
+skips it, because mise writes `mise.lock` after the hook runs.
 
 The tool name after `obsidian:` is either a community plugin ID, or `github:owner/repo` for a
 plugin that is not in the community directory.
+
+`obsidian-mise` reads plugin declarations only from config files in the vault root:
+`mise.toml`, `.mise.toml`, `mise.local.toml` and `mise.<env>.toml`. mise also reads locations
+such as `.config/mise.toml` and `.mise/config.toml`, but `obsidian-mise` does not: a plugin
+declared there is not synced, and sync warns and skips every removal while it is. Known
+limitation: a plugin in `mise.<env>.toml` for an env that is not active makes sync warn that
+mise "could not resolve" it, which also skips removals.
 
 ### Pre-releases (BRAT-style betas)
 
@@ -93,6 +101,10 @@ Things worth knowing:
   prints a warning containing "Postinstall hook" instead. If you see one, run
   `obsidian-mise sync` by hand to see the error.
 - `mise install` also installs the tools in your global mise config, not just the vault's.
+- **One-off versions sync into the vault too.** Running `mise install obsidian:<x>@<other
+  version>` or `mise use -g obsidian:<x>@<version>` inside the vault copies that version into
+  the vault, and it stays there until the next plain `mise install` puts back the version the
+  vault declares.
 
 ### What sync does and does not touch
 
@@ -116,6 +128,8 @@ Commit these:
 - `mise.toml`
 - `mise.lock`
 - `.obsidian/mise-managed.json`
+- `.obsidian/community-plugins.json`. Without it, other machines get the plugin files but the
+  plugins stay disabled.
 - `.obsidian/plugins/<id>/` release files for each managed plugin (`main.js`, `manifest.json`,
   `styles.css`)
 
@@ -138,6 +152,11 @@ resolves to, so the sync changes nothing and the working tree stays clean.
 `mise.lock` is committed, but plugins declared in `mise.local.toml` are not written to it by
 mise. `obsidian-mise` does not require them to be locked, since they are machine-local.
 
+**Do not declare plugins in `mise.local.toml` in a vault shared with git.** The managed record
+(`.obsidian/mise-managed.json`) is shared, so every other machine sees a managed plugin its own
+config does not declare and removes it, and the original machine installs it again on its next
+sync, in a loop. Declare shared plugins in `mise.toml`.
+
 ## Notes
 
 - **`GITHUB_TOKEN`**: the backend calls the GitHub API, which allows 60 unauthenticated requests
@@ -155,7 +174,8 @@ mise. `obsidian-mise` does not require them to be locked, since they are machine
   (Obsidian Git, Obsidian Sync, iCloud, ...). `obsidian-mise` does not run there.
 - **Not managed**: themes, CSS snippets, and Obsidian itself. `minAppVersion` is not checked.
 - If `mise` cannot resolve a plugin (offline, rate limited), sync skips every removal for that
-  run, so a network problem never deletes your plugins.
+  run, so a network problem never deletes your plugins. Removals are also skipped while any
+  declared plugin is not installed yet.
 
 ## Development
 

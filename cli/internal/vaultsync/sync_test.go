@@ -329,11 +329,12 @@ func TestNotInstalledWarnsAndSkips(t *testing.T) {
 	e.install(dv, "dataview", "dataview", "0.5.70", false)
 	e.run.tools[dv][0].Installed = false
 	res := e.mustSync()
-	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "run mise install") {
-		t.Fatalf("Warnings = %q", res.Warnings)
+	want := []string{
+		"! obsidian:dataview: not installed — run mise install",
+		"! skipping removals this run until all declared plugins are installed",
 	}
-	if want := "! obsidian:dataview: not installed — run mise install"; res.Warnings[0] != want {
-		t.Fatalf("warning = %q, want %q", res.Warnings[0], want)
+	if !reflect.DeepEqual(res.Warnings, want) {
+		t.Fatalf("Warnings = %q, want %q", res.Warnings, want)
 	}
 	if exists(filepath.Join(e.root, ".obsidian", "plugins", "dataview")) {
 		t.Fatal("plugin folder created")

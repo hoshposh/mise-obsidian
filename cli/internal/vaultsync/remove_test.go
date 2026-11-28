@@ -206,7 +206,7 @@ func TestUnresolvedToolBlocksRemovals(t *testing.T) {
 	}
 }
 
-func TestInstalledFalseCountsAsResolved(t *testing.T) {
+func TestNotInstalledToolBlocksRemovals(t *testing.T) {
 	a, b := "obsidian:aaa", "obsidian:bbb"
 	e := newEnv(t, a, b)
 	e.install(a, "aaa", "aaa", "1.0.0", false)
@@ -215,11 +215,72 @@ func TestInstalledFalseCountsAsResolved(t *testing.T) {
 	e.dropTools(a)
 	e.run.tools[a][0].Installed = false
 	res := e.mustSync()
-	if want := []string{"- bbb"}; !reflect.DeepEqual(res.Lines, want) {
-		t.Fatalf("Lines = %q, want %q", res.Lines, want)
+	if len(res.Lines) != 0 || res.Changed {
+		t.Fatalf("unexpected result %+v", res)
 	}
-	if want := []string{"! " + a + ": not installed — run mise install"}; !reflect.DeepEqual(res.Warnings, want) {
+	want := []string{
+		"! " + a + ": not installed — run mise install",
+		"! skipping removals this run until all declared plugins are installed",
+	}
+	if !reflect.DeepEqual(res.Warnings, want) {
+		t.Fatalf("Warnings = %q, want %q", res.Warnings, want)
+	}
+	if !exists(e.pluginFile("bbb", "main.js")) {
+		t.Fatal("bbb removed despite not-installed tool")
+	}
+	if _, ok := e.record().Plugins["bbb"]; !ok {
+		t.Fatal("bbb dropped from record")
+	}
+}
+
+func TestSwitchToNotInstalledKeyKeepsOldFiles(t *testing.T) {
+	keyA, keyB := "obsidian:dataview", "obsidian:github:blacksmithgu/obsidian-dataview"
+	e := newEnv(t, keyA)
+	e.install(keyA, "dataview", "dataview", "0.5.70", false)
+	e.mustSync()
+	e.dropTools(keyB)
+	e.run.tools = map[string][]mise.ToolEntry{keyB: e.run.tools[keyA]}
+	e.run.tools[keyB][0].Installed = false
+	res := e.mustSync()
+	if len(res.Lines) != 0 || res.Changed {
+		t.Fatalf("unexpected result %+v", res)
+	}
+	if len(res.Warnings) != 2 ||
+		res.Warnings[0] != "! "+keyB+": not installed — run mise install" ||
+		res.Warnings[1] != "! skipping removals this run until all declared plugins are installed" {
 		t.Fatalf("Warnings = %q", res.Warnings)
+	}
+	if !exists(e.pluginFile("dataview", "main.js")) || !exists(e.pluginFile("dataview", "manifest.json")) {
+		t.Fatal("old plugin files removed")
+	}
+	if got := e.enabled(); !reflect.DeepEqual(got, []string{"dataview"}) {
+		t.Fatalf("enabled = %v", got)
+	}
+	if _, ok := e.record().Plugins["dataview"]; !ok {
+		t.Fatal("record entry dropped")
+	}
+}
+
+func TestUnresolvedAndNotInstalledGiveNoExtraWarning(t *testing.T) {
+	a, b, c := "obsidian:aaa", "obsidian:bbb", "obsidian:ccc"
+	e := newEnv(t, a, b, c)
+	e.install(a, "aaa", "aaa", "1.0.0", false)
+	e.install(b, "bbb", "bbb", "1.0.0", false)
+	e.install(c, "ccc", "ccc", "1.0.0", false)
+	e.mustSync()
+	e.dropTools(a, b)
+	delete(e.run.tools, a)
+	e.run.tools[b][0].Installed = false
+	res := e.mustSync()
+	want := []string{
+		"! mise could not resolve " + a + "; skipping removals this run",
+		"! " + b + ": not installed — run mise install",
+	}
+	if !reflect.DeepEqual(res.Warnings, want) {
+		t.Fatalf("Warnings = %q, want %q", res.Warnings, want)
+	}
+	if !exists(e.pluginFile("ccc", "main.js")) {
+		t.Fatal("ccc removed")
 	}
 }
 

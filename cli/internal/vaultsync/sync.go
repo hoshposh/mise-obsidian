@@ -221,7 +221,7 @@ func sortedKeys(set map[string]bool) []string {
 // plan resolves the declared tools and decides, without writing anything,
 // what to do for each plugin, and which recorded plugins to remove. Problems
 // with individual tools are appended to res as warnings; a duplicate plugin
-// id is fatal. If any declared tool cannot be resolved, nothing is removed.
+// id is fatal. If any declared tool is unresolved or not installed, nothing is removed.
 func plan(ctx context.Context, m mise.Runner, v *vault.Vault, backend string, record vault.Record, res *Result) ([]action, []removal, error) {
 	declared, err := mise.DeclaredTools(v.Root, backend)
 	if err != nil {
@@ -234,7 +234,7 @@ func plan(ctx context.Context, m mise.Runner, v *vault.Vault, backend string, re
 
 	var actions []action
 	toolByID := map[string]string{}
-	unresolved := false
+	unresolved, notInstalled := false, false
 	for _, tool := range sortedKeys(declared) {
 		entry, ok := firstInVault(entries[tool], v.Root)
 		if !ok {
@@ -245,6 +245,7 @@ func plan(ctx context.Context, m mise.Runner, v *vault.Vault, backend string, re
 		}
 		if !entry.Installed {
 			res.Warnings = append(res.Warnings, fmt.Sprintf("! %s: not installed — run mise install", tool))
+			notInstalled = true
 			continue
 		}
 		id, err := vault.ReadManifestID(entry.InstallPath)
@@ -267,7 +268,11 @@ func plan(ctx context.Context, m mise.Runner, v *vault.Vault, backend string, re
 		}
 		actions = append(actions, a)
 	}
-	if unresolved {
+	if unresolved || notInstalled {
+		if !unresolved {
+			res.Warnings = append(res.Warnings,
+				"! skipping removals this run until all declared plugins are installed")
+		}
 		return actions, nil, nil
 	}
 	return actions, planRemovals(v, record, declared, toolByID, res), nil

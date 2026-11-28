@@ -250,3 +250,41 @@ func TestSyncMalformedInstalledToolsEnv(t *testing.T) {
 		t.Fatalf("code=%d stderr=%q, want the lock coverage error", code, errOut)
 	}
 }
+
+// hookEnv puts the process in postinstall-hook mode for newVault's first tool.
+func hookEnv(t *testing.T, m *fakeRunner) {
+	t.Helper()
+	e := m.tools["obsidian:a"][0]
+	t.Setenv("MISE_INSTALLED_TOOLS", fmt.Sprintf(`[{"name":"obsidian:a","version":%q,"install_path":%q}]`, e.Version, e.InstallPath))
+}
+
+func TestSyncHookModeUsesMiseConfigRoot(t *testing.T) {
+	root, m := newVault(t, []string{"obsidian:a"})
+	hookEnv(t, m)
+	t.Setenv("MISE_CONFIG_ROOT", root)
+	t.Chdir(t.TempDir()) // not a vault: only MISE_CONFIG_ROOT can find it
+	code, out, errOut := runCLI(t, m, "sync")
+	if code != 0 || !strings.Contains(out, "+ plugin-0 1.0.0") {
+		t.Fatalf("code=%d stdout=%q stderr=%q", code, out, errOut)
+	}
+}
+
+func TestSyncVaultFlagBeatsMiseConfigRoot(t *testing.T) {
+	root, m := newVault(t, []string{"obsidian:a"})
+	hookEnv(t, m)
+	t.Setenv("MISE_CONFIG_ROOT", t.TempDir()) // not a vault
+	code, out, errOut := runCLI(t, m, "sync", "--vault", root)
+	if code != 0 || !strings.Contains(out, "+ plugin-0 1.0.0") {
+		t.Fatalf("code=%d stdout=%q stderr=%q", code, out, errOut)
+	}
+}
+
+func TestSyncIgnoresMiseConfigRootOutsideHookMode(t *testing.T) {
+	root, m := newVault(t, []string{"obsidian:a"})
+	t.Setenv("MISE_CONFIG_ROOT", t.TempDir()) // not a vault
+	t.Chdir(root)
+	code, out, errOut := runCLI(t, m, "sync")
+	if code != 0 || !strings.Contains(out, "+ plugin-0 1.0.0") {
+		t.Fatalf("code=%d stdout=%q stderr=%q", code, out, errOut)
+	}
+}

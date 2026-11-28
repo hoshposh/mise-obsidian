@@ -68,6 +68,22 @@ func runSync(args []string, stdout, stderr io.Writer, m mise.Runner) int {
 		fmt.Fprintf(stderr, "obsidian-mise sync: unexpected argument %q\n\n%s", fs.Arg(0), usage)
 		return 2
 	}
+	// mise sets MISE_INSTALLED_TOOLS for postinstall hooks.
+	hookMode := false
+	if env, ok := os.LookupEnv("MISE_INSTALLED_TOOLS"); ok {
+		installed, err := mise.ParseInstalledTools(env)
+		if err != nil {
+			fmt.Fprintln(stderr, "! ignoring malformed MISE_INSTALLED_TOOLS")
+		} else {
+			opts.InstalledTools = installed
+			hookMode = true
+		}
+	}
+	if opts.Vault == "" && hookMode {
+		// mise does not quote {{config_root}} in hook commands, so a vault path
+		// with spaces cannot be passed as an argument; mise exports it instead.
+		opts.Vault = os.Getenv("MISE_CONFIG_ROOT")
+	}
 	if opts.Vault == "" {
 		cwd, err := os.Getwd()
 		if err != nil {
@@ -75,15 +91,6 @@ func runSync(args []string, stdout, stderr io.Writer, m mise.Runner) int {
 			return 1
 		}
 		opts.Vault = cwd
-	}
-	// mise sets MISE_INSTALLED_TOOLS for postinstall hooks.
-	if env, ok := os.LookupEnv("MISE_INSTALLED_TOOLS"); ok {
-		installed, err := mise.ParseInstalledTools(env)
-		if err != nil {
-			fmt.Fprintln(stderr, "! ignoring malformed MISE_INSTALLED_TOOLS")
-		} else {
-			opts.InstalledTools = installed
-		}
 	}
 
 	res, err := vaultsync.Run(context.Background(), m, opts)

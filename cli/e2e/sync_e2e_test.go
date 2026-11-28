@@ -18,12 +18,12 @@ import (
 const vaultToml = `[tools]
 "obsidian:dataview" = "latest"
 [hooks]
-postinstall = "obsidian-mise sync --vault {{config_root}}"
+postinstall = "obsidian-mise sync"
 `
 
 const hookOnlyToml = `[tools]
 [hooks]
-postinstall = "obsidian-mise sync --vault {{config_root}}"
+postinstall = "obsidian-mise sync"
 `
 
 func pinnedToml(version string) string {
@@ -128,6 +128,25 @@ func TestInstallSyncsViaHook(t *testing.T) {
 	if !strings.Contains(out, "Reload Obsidian to pick up plugin changes.") {
 		t.Errorf("mise install output lacks the sync's reload line:\n%s", out)
 	}
+}
+
+func TestVaultPathWithSpaces(t *testing.T) {
+	s := newSandbox(t, versionsFixture(t))
+	// mise does not quote the vault path in hook commands, so the hook takes no
+	// path argument and the CLI reads it from the environment instead.
+	vault := newLockedVault(s, "My Vault", vaultToml)
+	// Run from a subdirectory: the vault is where mise.toml is, not the cwd.
+	sub := filepath.Join(vault, "notes")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out := mustMise(t, s, sub, "install")
+	for _, bad := range []string{"Postinstall hook", "error:"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("mise install output contains %q:\n%s", bad, out)
+		}
+	}
+	assertPlugin(t, vault, "dataview", "0.5.70")
 }
 
 func TestTwoVaultsDifferentPins(t *testing.T) {

@@ -41,8 +41,11 @@ Create `mise.toml` in the vault root, next to the `.obsidian/` folder:
 "obsidian:github:someone/beta-thing" = { version = "latest", prerelease = true }
 
 [hooks]
-postinstall = "obsidian-mise sync --vault {{config_root}}"
+postinstall = "obsidian-mise sync"
 ```
+
+The hook needs no arguments: `obsidian-mise` reads the vault path from mise, so vault paths
+with spaces work.
 
 Then create an empty lockfile and install:
 

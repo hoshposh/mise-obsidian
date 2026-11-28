@@ -237,15 +237,9 @@ func TestTwoMachinesViaGit(t *testing.T) {
 	// Machine B clones with CRLF conversion on and installs.
 	b := filepath.Join(machineB.root, "vault")
 	git(t, machineB.root, "clone", "-q", "-c", "core.autocrlf=true", a, b)
-	out := mustMise(t, machineB, b, "install")
-	if strings.Contains(out, "changed outside mise") {
-		t.Errorf("machine B's sync warned about modified files:\n%s", out)
-	}
+	checkCleanInstall(t, machineB, b, "after clone")
 	if got, want := pluginHashes(t, b, "dataview"), pluginHashes(t, a, "dataview"); !reflect.DeepEqual(got, want) {
 		t.Errorf("machine B plugin hashes = %v, want machine A's %v", got, want)
-	}
-	if st := git(t, b, "status", "--porcelain"); st != "" {
-		t.Errorf("machine B working tree dirty after mise install:\n%s", st)
 	}
 
 	// A new release: A upgrades and commits, B pulls and installs.
@@ -256,12 +250,37 @@ func TestTwoMachinesViaGit(t *testing.T) {
 	git(t, a, "commit", "-q", "-m", "dataview 0.5.71")
 
 	git(t, b, "pull", "-q", "--ff-only")
-	out = mustMise(t, machineB, b, "install")
-	if strings.Contains(out, "changed outside mise") {
-		t.Errorf("machine B's sync warned about modified files after pull:\n%s", out)
-	}
+	checkCleanInstall(t, machineB, b, "after pull")
 	assertPlugin(t, b, "dataview", "0.5.71")
-	if st := git(t, b, "status", "--porcelain"); st != "" {
-		t.Errorf("machine B working tree dirty after pull and mise install:\n%s", st)
+}
+
+// checkCleanInstall runs `mise install` in a vault whose plugin files came
+// from git and checks that the hook's sync ran without complaint and left the
+// working tree clean. The files are already correct, so a sync that failed or
+// never ran would look the same on disk; a direct sync afterwards must find
+// nothing to do.
+func checkCleanInstall(t *testing.T, s *Sandbox, vault, when string) {
+	t.Helper()
+	out := mustMise(t, s, vault, "install")
+	// mise exits 0 when the hook fails, printing "Postinstall hook ... failed".
+	for _, bad := range []string{"changed outside mise", "Postinstall hook", "error:"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("mise install %s: output contains %q:\n%s", when, bad, out)
+		}
+	}
+	if st := git(t, vault, "status", "--porcelain"); st != "" {
+		t.Errorf("working tree dirty after mise install %s:\n%s", when, st)
+	}
+
+	cmd := exec.Command(binPath, "sync", "--vault", vault)
+	cmd.Dir = vault
+	cmd.Env = s.environ()
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil || stdout.Len() != 0 || stderr.Len() != 0 {
+		t.Errorf("obsidian-mise sync %s: err = %v, want a silent no-op\nstdout: %s\nstderr: %s", when, err, stdout.String(), stderr.String())
+	}
+	if st := git(t, vault, "status", "--porcelain"); st != "" {
+		t.Errorf("working tree dirty after obsidian-mise sync %s:\n%s", when, st)
 	}
 }

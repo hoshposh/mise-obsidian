@@ -17,6 +17,9 @@ import (
 // the sandbox PATH so mise hooks can run it.
 var binDir string
 
+// binPath is the obsidian-mise binary inside binDir.
+var binPath string
+
 func TestMain(m *testing.M) {
 	os.Exit(runTests(m))
 }
@@ -38,7 +41,7 @@ func runTests(m *testing.M) int {
 		fmt.Fprintf(os.Stderr, "build obsidian-mise: %v\n%s", err, out)
 		return 1
 	}
-	binDir = dir
+	binDir, binPath = dir, filepath.Join(dir, exe)
 	return m.Run()
 }
 

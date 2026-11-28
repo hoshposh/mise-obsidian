@@ -7,7 +7,10 @@ local releases = require("releases")
 
 -- mise 2026.11.10 has no `checksum` Lua module (documented, but absent), so
 -- digests can only be verified on a mise that provides it.
-local has_checksum, checksum = pcall(require, "checksum")
+-- Use it only if it has the expected shape, so a future module with another
+-- API is treated as unavailable rather than crashing the install.
+local ok_checksum, checksum = pcall(require, "checksum")
+local has_checksum = ok_checksum and type(checksum) == "table" and type(checksum.verify) == "function"
 
 -- Order matters only for readability; main.js and manifest.json are required.
 local FILES = { "main.js", "manifest.json", "styles.css" }
@@ -35,9 +38,12 @@ function PLUGIN:BackendInstall(ctx)
             }, path)
             if type(asset.digest) == "string" and asset.digest ~= "" then
                 if has_checksum then
-                    checksum.verify(path, asset.digest)
+                    -- Errors raised by verify propagate; a false/nil result is a mismatch.
+                    if not checksum.verify(path, asset.digest) then
+                        error("checksum mismatch for " .. name .. " in " .. repo .. "@" .. version, 0)
+                    end
                 else
-                    log.debug("mise has no checksum module; not verifying " .. name .. " against " .. asset.digest)
+                    log.warn("mise has no checksum module; not verifying " .. name .. " against " .. asset.digest)
                 end
             end
         end

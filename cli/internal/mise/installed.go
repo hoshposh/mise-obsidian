@@ -16,9 +16,9 @@ type InstalledTool struct {
 	InstallPath string `json:"install_path"`
 }
 
-// ParseInstalledTools decodes the JSON array in MISE_INSTALLED_TOOLS. An
-// empty array yields a non-nil empty slice. Every entry needs a name, version
-// and install_path.
+// ParseInstalledTools decodes the JSON array in MISE_INSTALLED_TOOLS. Entries
+// lacking a name, version or install_path are skipped. An array with no valid
+// entries yields a non-nil empty slice.
 func ParseInstalledTools(s string) ([]InstalledTool, error) {
 	var tools []InstalledTool
 	if err := json.Unmarshal([]byte(s), &tools); err != nil {
@@ -27,10 +27,11 @@ func ParseInstalledTools(s string) ([]InstalledTool, error) {
 	if tools == nil {
 		return nil, errors.New("parse MISE_INSTALLED_TOOLS: not a JSON array")
 	}
-	for i, tool := range tools {
-		if tool.Name == "" || tool.Version == "" || tool.InstallPath == "" {
-			return nil, fmt.Errorf("parse MISE_INSTALLED_TOOLS: entry %d lacks name, version or install_path", i)
+	valid := make([]InstalledTool, 0, len(tools))
+	for _, tool := range tools {
+		if tool.Name != "" && tool.Version != "" && tool.InstallPath != "" {
+			valid = append(valid, tool)
 		}
 	}
-	return tools, nil
+	return valid, nil
 }

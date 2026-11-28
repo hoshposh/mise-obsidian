@@ -33,12 +33,37 @@ func TestParseInstalledToolsMalformed(t *testing.T) {
 		`null`,
 		`{}`,
 		`[{"name":"obsidian:dataview"`,
-		`[{"name":"obsidian:dataview","version":"0.5.68"}]`,
-		`[{"version":"0.5.68","install_path":"/x"}]`,
-		`[{"name":"obsidian:dataview","install_path":"/x"}]`,
+		`"obsidian:dataview"`,
 	} {
 		if got, err := ParseInstalledTools(s); err == nil {
 			t.Errorf("ParseInstalledTools(%q) = %+v, want error", s, got)
 		}
+	}
+}
+
+func TestParseInstalledToolsSkipsInvalidEntries(t *testing.T) {
+	// Entries lacking name, version or install_path are dropped; the valid
+	// ones still count, so one bad entry does not disable hook mode.
+	got, err := ParseInstalledTools(`[
+		{"name":"obsidian:dataview","version":"0.5.68"},
+		{"version":"0.5.68","install_path":"/x"},
+		{"name":"obsidian:dataview","install_path":"/x"},
+		{"name":"obsidian:calendar","version":"1.5.10","install_path":"/data/installs/obsidian-calendar/1.5.10"}
+	]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []InstalledTool{{Name: "obsidian:calendar", Version: "1.5.10", InstallPath: "/data/installs/obsidian-calendar/1.5.10"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+
+	// All entries invalid: still a non-nil empty slice (hook mode).
+	got, err = ParseInstalledTools(`[{"name":"obsidian:dataview"}]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got == nil || len(got) != 0 {
+		t.Fatalf("got %#v, want a non-nil empty slice", got)
 	}
 }

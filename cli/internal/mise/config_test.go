@@ -107,3 +107,32 @@ func TestConfigFilesEachOnceSorted(t *testing.T) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 }
+
+func TestDeclaredToolsInUsesOnlyGivenFiles(t *testing.T) {
+	dir := t.TempDir()
+	shared := filepath.Join(dir, "mise.toml")
+	local := filepath.Join(dir, "mise.local.toml")
+	writeFile(t, shared, "[tools]\ngo = \"1.26\"\n\"obsidian:dataview\" = \"latest\"\n")
+	writeFile(t, local, "[tools]\n\"obsidian:calendar\" = \"latest\"\n")
+
+	got, err := DeclaredToolsIn([]string{shared}, "obsidian")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]bool{"obsidian:dataview": true}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+
+	got, err = DeclaredToolsIn([]string{shared, local}, "obsidian")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]bool{"obsidian:dataview": true, "obsidian:calendar": true}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+
+	got, err = DeclaredToolsIn(nil, "obsidian")
+	if err != nil || len(got) != 0 {
+		t.Fatalf("got %v, %v; want empty", got, err)
+	}
+}

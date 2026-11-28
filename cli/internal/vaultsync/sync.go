@@ -18,11 +18,10 @@ import (
 
 // Options configures a sync run.
 type Options struct {
-	Vault   string
-	Backend string // defaults to "obsidian"
-	// DryRun and AllowNoLock are reserved for lock enforcement and dry runs.
-	DryRun      bool
-	AllowNoLock bool
+	Vault       string
+	Backend     string // defaults to "obsidian"
+	DryRun      bool   // plan and report, but write nothing
+	AllowNoLock bool   // do not require mise.lock to exist or cover the declared tools
 }
 
 // Result is the outcome of a sync run. Lines go to stdout, Warnings to stderr.
@@ -66,6 +65,11 @@ func Run(ctx context.Context, m mise.Runner, opts Options) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	if !opts.AllowNoLock {
+		if err := checkLock(v, backend); err != nil {
+			return Result{}, err
+		}
+	}
 	enabled, err := v.LoadEnabled()
 	if err != nil {
 		return Result{}, err
@@ -76,32 +80,38 @@ func Run(ctx context.Context, m mise.Runner, opts Options) (Result, error) {
 	}
 
 	var res Result
-	actions, err := plan(ctx, m, v, backend, record, &res)
+	actions, removals, err := plan(ctx, m, v, backend, record, &res)
 	if err != nil {
 		return Result{}, err
 	}
 
-	// Apply phase: the first write happens here.
+	// Apply phase: the first write happens here. A dry run walks the same
+	// steps, assuming each succeeds, and writes nothing.
+	dry := opts.DryRun
 	enabledChanged := false
 	recordChanged := false
 	for _, a := range actions {
 		if a.kind == actRetag {
 			// Keep the record's tool key current without touching any files.
-			entry := record.Plugins[a.id]
-			entry.Tool = a.tool
+			if !dry {
+				entry := record.Plugins[a.id]
+				entry.Tool = a.tool
+				record.Plugins[a.id] = entry
+				recordChanged = true
+			}
+			continue
+		}
+		if !dry {
+			entry, err := apply(v, a, record)
+			if err != nil {
+				res.Warnings = append(res.Warnings, fmt.Sprintf("! %s: %v", a.id, err))
+				res.Failed = true
+				continue
+			}
 			record.Plugins[a.id] = entry
 			recordChanged = true
-			continue
 		}
-		entry, err := apply(v, a, record)
-		if err != nil {
-			res.Warnings = append(res.Warnings, fmt.Sprintf("! %s: %v", a.id, err))
-			res.Failed = true
-			continue
-		}
-		record.Plugins[a.id] = entry
 		res.Changed = true
-		recordChanged = true
 		switch a.kind {
 		case actInstall:
 			res.Lines = append(res.Lines, fmt.Sprintf("+ %s %s", a.id, a.version))
@@ -120,6 +130,34 @@ func Run(ctx context.Context, m mise.Runner, opts Options) (Result, error) {
 		}
 	}
 
+	// Removals come after installs and updates.
+	for _, r := range removals {
+		if !dry {
+			if err := r.execute(v); err != nil {
+				res.Warnings = append(res.Warnings, fmt.Sprintf("! %s: %v", r.id, err))
+				res.Failed = true
+				continue
+			}
+			delete(record.Plugins, r.id)
+			recordChanged = true
+			if i := slices.Index(enabled, r.id); i >= 0 {
+				enabled = slices.Delete(enabled, i, i+1)
+				enabledChanged = true
+			}
+		}
+		res.Changed = true
+		res.Lines = append(res.Lines, "- "+r.id)
+		if r.modified {
+			res.Warnings = append(res.Warnings,
+				fmt.Sprintf("! %s: files changed outside mise; removed anyway", r.id))
+		}
+	}
+
+	if dry {
+		res.Lines = append(res.Lines, "(dry run: no files changed)")
+		return res, nil
+	}
+
 	// Enabled list first: if the record save then fails, the next run adopts
 	// the files instead of leaving a plugin that was never enabled.
 	if enabledChanged {
@@ -135,30 +173,74 @@ func Run(ctx context.Context, m mise.Runner, opts Options) (Result, error) {
 	return res, nil
 }
 
+// checkLock requires mise.lock to exist and to list every backend tool
+// declared in the vault's shared config. Tools in mise.local.toml are not
+// written to mise.lock by mise, so only mise.toml and .mise.toml count.
+func checkLock(v *vault.Vault, backend string) error {
+	locked, exists, err := mise.LockedTools(v.Root)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return fmt.Errorf("%s not found.\n"+
+			"Without it, machines sharing this vault can resolve different plugin versions.\n"+
+			"Create it with:  touch mise.lock && mise install   (lockfiles must be enabled: mise settings set lockfile true)\n"+
+			"Single-machine vault? Re-run with --allow-no-lock.", filepath.Join(v.Root, "mise.lock"))
+	}
+	all, err := mise.ConfigFiles(v.Root)
+	if err != nil {
+		return err
+	}
+	var shared []string
+	for _, f := range all {
+		if base := filepath.Base(f); base == "mise.toml" || base == ".mise.toml" {
+			shared = append(shared, f)
+		}
+	}
+	declared, err := mise.DeclaredToolsIn(shared, backend)
+	if err != nil {
+		return err
+	}
+	for _, tool := range sortedKeys(declared) {
+		if !locked[tool] {
+			return fmt.Errorf("mise.lock has no entry for %s — run mise install and commit mise.lock", tool)
+		}
+	}
+	return nil
+}
+
+func sortedKeys(set map[string]bool) []string {
+	keys := make([]string, 0, len(set))
+	for k := range set {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
 // plan resolves the declared tools and decides, without writing anything,
-// what to do for each plugin. Problems with individual tools are appended to
-// res as warnings; a duplicate plugin id is fatal.
-func plan(ctx context.Context, m mise.Runner, v *vault.Vault, backend string, record vault.Record, res *Result) ([]action, error) {
+// what to do for each plugin, and which recorded plugins to remove. Problems
+// with individual tools are appended to res as warnings; a duplicate plugin
+// id is fatal. If any declared tool cannot be resolved, nothing is removed.
+func plan(ctx context.Context, m mise.Runner, v *vault.Vault, backend string, record vault.Record, res *Result) ([]action, []removal, error) {
 	declared, err := mise.DeclaredTools(v.Root, backend)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	entries, err := m.LsCurrent(ctx, v.Root)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-
-	tools := make([]string, 0, len(declared))
-	for tool := range declared {
-		tools = append(tools, tool)
-	}
-	sort.Strings(tools)
 
 	var actions []action
 	toolByID := map[string]string{}
-	for _, tool := range tools {
+	unresolved := false
+	for _, tool := range sortedKeys(declared) {
 		entry, ok := firstInVault(entries[tool], v.Root)
 		if !ok {
+			res.Warnings = append(res.Warnings,
+				fmt.Sprintf("! mise could not resolve %s; skipping removals this run", tool))
+			unresolved = true
 			continue
 		}
 		if !entry.Installed {
@@ -175,7 +257,7 @@ func plan(ctx context.Context, m mise.Runner, v *vault.Vault, backend string, re
 			continue
 		}
 		if other, dup := toolByID[id]; dup {
-			return nil, fmt.Errorf("tools %s and %s both install plugin %q", other, tool, id)
+			return nil, nil, fmt.Errorf("tools %s and %s both install plugin %q", other, tool, id)
 		}
 		toolByID[id] = tool
 
@@ -185,7 +267,10 @@ func plan(ctx context.Context, m mise.Runner, v *vault.Vault, backend string, re
 		}
 		actions = append(actions, a)
 	}
-	return actions, nil
+	if unresolved {
+		return actions, nil, nil
+	}
+	return actions, planRemovals(v, record, declared, toolByID, res), nil
 }
 
 // firstInVault returns the first entry whose config source lives in vaultRoot.

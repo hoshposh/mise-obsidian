@@ -45,6 +45,11 @@ func DeclaredTools(vaultRoot, backend string) (map[string]bool, error) {
 	if err != nil {
 		return nil, err
 	}
+	return DeclaredToolsIn(files, backend)
+}
+
+// DeclaredToolsIn is DeclaredTools restricted to the given config files.
+func DeclaredToolsIn(files []string, backend string) (map[string]bool, error) {
 	prefix := backend + ":"
 	declared := map[string]bool{}
 	for _, f := range files {

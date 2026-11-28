@@ -104,6 +104,15 @@ func (e *testEnv) pluginFile(id, name string) string {
 	return filepath.Join(e.root, ".obsidian", "plugins", id, name)
 }
 
+func (e *testEnv) vault() *vault.Vault {
+	e.t.Helper()
+	v, err := vault.Open(e.root)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return v
+}
+
 func (e *testEnv) enabled() []string {
 	e.t.Helper()
 	v, err := vault.Open(e.root)
@@ -476,5 +485,169 @@ func TestSwitchingDeclaringKeyRetagsRecord(t *testing.T) {
 	}
 	if got := e.enabled(); !reflect.DeepEqual(got, []string{"dataview"}) {
 		t.Fatalf("enabled = %v", got)
+	}
+}
+
+func TestNoLockIsFatal(t *testing.T) {
+	e := newEnv(t, dv)
+	e.install(dv, "dataview", "dataview", "0.5.70", false)
+	if err := os.Remove(filepath.Join(e.root, "mise.lock")); err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.sync()
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	want := e.root + "/mise.lock not found.\n" +
+		"Without it, machines sharing this vault can resolve different plugin versions.\n" +
+		"Create it with:  touch mise.lock && mise install   (lockfiles must be enabled: mise settings set lockfile true)\n" +
+		"Single-machine vault? Re-run with --allow-no-lock."
+	if filepath.Separator == '/' && err.Error() != want {
+		t.Fatalf("error = %q, want %q", err, want)
+	}
+	for _, s := range []string{"mise.lock not found", "--allow-no-lock"} {
+		if !strings.Contains(err.Error(), s) {
+			t.Fatalf("error %q lacks %q", err, s)
+		}
+	}
+	if len(res.Lines) != 0 || res.Changed {
+		t.Fatalf("unexpected result %+v", res)
+	}
+	if exists(filepath.Join(e.root, ".obsidian", "plugins")) ||
+		exists(filepath.Join(e.root, ".obsidian", "mise-managed.json")) ||
+		exists(filepath.Join(e.root, ".obsidian", "community-plugins.json")) {
+		t.Fatal("vault was modified")
+	}
+}
+
+func TestAllowNoLock(t *testing.T) {
+	e := newEnv(t, dv)
+	e.install(dv, "dataview", "dataview", "0.5.70", false)
+	if err := os.Remove(filepath.Join(e.root, "mise.lock")); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Run(context.Background(), e.run, Options{Vault: e.root, AllowNoLock: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"+ dataview 0.5.70"}; !reflect.DeepEqual(res.Lines, want) {
+		t.Fatalf("Lines = %q, want %q", res.Lines, want)
+	}
+}
+
+func TestLockMissingToolIsFatal(t *testing.T) {
+	tpl := "obsidian:templater-obsidian"
+	e := newEnv(t, dv, tpl)
+	e.install(dv, "dataview", "dataview", "0.5.70", false)
+	e.install(tpl, "templater-obsidian", "templater-obsidian", "2.0.0", false)
+	writeFile(t, filepath.Join(e.root, "mise.lock"), fmt.Sprintf("[[tools.%q]]\nversion = \"1\"\n", dv))
+	res, err := e.sync()
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if want := "mise.lock has no entry for " + tpl + " — run mise install and commit mise.lock"; err.Error() != want {
+		t.Fatalf("error = %q, want %q", err, want)
+	}
+	if len(res.Lines) != 0 || exists(filepath.Join(e.root, ".obsidian", "plugins")) {
+		t.Fatal("vault was modified")
+	}
+
+	// --allow-no-lock skips the coverage check too.
+	if _, err := Run(context.Background(), e.run, Options{Vault: e.root, AllowNoLock: true}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLockCheckRunsBeforeMise(t *testing.T) {
+	e := newEnv(t, dv)
+	if err := os.Remove(filepath.Join(e.root, "mise.lock")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Run(context.Background(), failingRunner{}, Options{Vault: e.root})
+	if err == nil || !strings.Contains(err.Error(), "mise.lock not found") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+type failingRunner struct{}
+
+func (failingRunner) LsCurrent(ctx context.Context, dir string) (map[string][]mise.ToolEntry, error) {
+	return nil, fmt.Errorf("mise must not be called")
+}
+
+func TestLocalOnlyToolNeedsNoLockEntry(t *testing.T) {
+	e := newEnv(t, dv)
+	e.install(dv, "dataview", "dataview", "0.5.70", false)
+	cal := "obsidian:calendar"
+	writeFile(t, filepath.Join(e.root, "mise.local.toml"), fmt.Sprintf("[tools]\n%q = \"latest\"\n", cal))
+	e.install(cal, "calendar", "calendar", "1.0.0", false)
+	e.run.tools[cal][0].Source.Path = filepath.Join(e.root, "mise.local.toml")
+	res := e.mustSync()
+	if want := []string{"+ calendar 1.0.0", "+ dataview 0.5.70"}; !reflect.DeepEqual(res.Lines, want) {
+		t.Fatalf("Lines = %q, want %q", res.Lines, want)
+	}
+}
+
+// snapshotTree returns every file under root mapped to its bytes.
+func snapshotTree(t *testing.T, root string) map[string]string {
+	t.Helper()
+	snap := map[string]string{}
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			snap[path+"/"] = ""
+			return nil
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		snap[path] = string(b)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snap
+}
+
+func TestDryRunWritesNothing(t *testing.T) {
+	e := newEnv(t, dv)
+	e.install(dv, "dataview", "dataview", "0.5.70", false)
+	before := snapshotTree(t, e.root)
+	res, err := Run(context.Background(), e.run, Options{Vault: e.root, DryRun: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"+ dataview 0.5.70", "(dry run: no files changed)"}
+	if !reflect.DeepEqual(res.Lines, want) {
+		t.Fatalf("Lines = %q, want %q", res.Lines, want)
+	}
+	if !res.Changed {
+		t.Fatal("Changed should report what would change")
+	}
+	if after := snapshotTree(t, e.root); !reflect.DeepEqual(before, after) {
+		t.Fatalf("vault changed during dry run:\nbefore %v\nafter  %v", before, after)
+	}
+}
+
+func TestDryRunMatchesRealRun(t *testing.T) {
+	e := newEnv(t, dv)
+	e.install(dv, "dataview", "dataview", "0.5.68", false)
+	e.mustSync()
+	writeFile(t, e.pluginFile("dataview", "main.js"), "tampered")
+	e.install(dv, "dataview", "dataview", "0.5.70", false)
+	dry, err := Run(context.Background(), e.run, Options{Vault: e.root, DryRun: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	real := e.mustSync()
+	if want := append(append([]string{}, real.Lines...), "(dry run: no files changed)"); !reflect.DeepEqual(dry.Lines, want) {
+		t.Fatalf("dry Lines = %q, real %q", dry.Lines, real.Lines)
+	}
+	if !reflect.DeepEqual(dry.Warnings, real.Warnings) || dry.Changed != real.Changed || dry.Failed != real.Failed {
+		t.Fatalf("dry %+v differs from real %+v", dry, real)
 	}
 }

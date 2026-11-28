@@ -346,3 +346,96 @@ func TestSwitchToUnidentifiableKeyKeepsOldFiles(t *testing.T) {
 		t.Fatal("record entry dropped")
 	}
 }
+
+func TestRemoveIgnoresRecordEntriesFromOtherBackend(t *testing.T) {
+	e := newEnv(t, dv)
+	e.install(dv, "dataview", "dataview", "0.5.70", false)
+	e.mustSync()
+	// A mistyped --backend declares nothing; it must not remove plugins
+	// recorded under the real backend.
+	res, err := Run(context.Background(), e.run, Options{Vault: e.root, Backend: "obsidain"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Lines) != 0 || res.Changed {
+		t.Fatalf("unexpected result %+v", res)
+	}
+	if !exists(e.pluginFile("dataview", "main.js")) {
+		t.Fatal("plugin removed by a sync for another backend")
+	}
+	if got := e.enabled(); !reflect.DeepEqual(got, []string{"dataview"}) {
+		t.Fatalf("enabled = %v", got)
+	}
+}
+
+func TestUnreadConfigInVaultBlocksRemovals(t *testing.T) {
+	a, b, c := "obsidian:aaa", "obsidian:bbb", "obsidian:ccc"
+	e := newEnv(t, a, b)
+	e.install(a, "aaa", "aaa", "1.0.0", false)
+	e.install(b, "bbb", "bbb", "1.0.0", false)
+	e.mustSync()
+	// B moved out of mise.toml into .config/mise.toml, which mise reads but
+	// obsidian-mise does not: B must not be removed.
+	e.dropTools(a)
+	unread := filepath.Join(e.root, ".config", "mise.toml")
+	writeFile(t, unread, fmt.Sprintf("[tools]\n%q = \"latest\"\n", b))
+	e.run.tools[b][0].Source.Path = unread
+	// A tool from a config outside the vault (e.g. global) is not a concern.
+	e.install(c, "ccc", "ccc", "1.0.0", false)
+	e.run.tools[c][0].Source.Path = filepath.Join(t.TempDir(), "config.toml")
+	res := e.mustSync()
+	want := []string{"! " + b + " is declared in " + filepath.Join(".config", "mise.toml") +
+		", which obsidian-mise does not read; skipping removals this run"}
+	if !reflect.DeepEqual(res.Warnings, want) {
+		t.Fatalf("Warnings = %q, want %q", res.Warnings, want)
+	}
+	if len(res.Lines) != 0 || res.Changed {
+		t.Fatalf("unexpected result %+v", res)
+	}
+	if !exists(e.pluginFile("bbb", "main.js")) {
+		t.Fatal("bbb removed although declared in an unread config")
+	}
+	if _, ok := e.record().Plugins["bbb"]; !ok {
+		t.Fatal("bbb dropped from record")
+	}
+}
+
+func TestUnreadConfigCheckFollowsSymlinks(t *testing.T) {
+	e := newEnv(t, dv)
+	e.install(dv, "dataview", "dataview", "0.5.70", false)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(e.root, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	// mise reports the vault's own mise.toml through a symlinked path.
+	e.run.tools[dv][0].Source.Path = filepath.Join(link, "mise.toml")
+	res := e.mustSync()
+	if len(res.Warnings) != 0 {
+		t.Fatalf("Warnings = %q, want none", res.Warnings)
+	}
+}
+
+func TestRemoveRejectsEmptyRecordID(t *testing.T) {
+	e := newEnv(t, dv)
+	e.install(dv, "dataview", "dataview", "0.5.70", false)
+	e.mustSync()
+	// An empty id names the plugins folder itself.
+	stray := filepath.Join(e.root, ".obsidian", "plugins", "main.js")
+	writeFile(t, stray, "not a plugin")
+	rec := e.record()
+	rec.Plugins[""] = rec.Plugins["dataview"]
+	if err := e.vault().SaveRecord(rec); err != nil {
+		t.Fatal(err)
+	}
+	e.dropTools()
+	res := e.mustSync()
+	if readFile(t, stray) != "not a plugin" {
+		t.Fatal("deleted a file in the plugins folder itself")
+	}
+	if !res.Failed {
+		t.Fatalf("expected Failed, got %+v", res)
+	}
+	if _, ok := e.record().Plugins[""]; !ok {
+		t.Fatal("empty-id record entry should be left for the user")
+	}
+}

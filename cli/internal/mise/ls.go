@@ -79,10 +79,49 @@ func ParseLs(stdout []byte) (map[string][]ToolEntry, error) {
 func SourceInDir(sourcePath, dir string) bool {
 	a := canonicalDir(filepath.Dir(sourcePath))
 	b := canonicalDir(dir)
-	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+	if caseInsensitive() {
 		return strings.EqualFold(a, b)
 	}
 	return a == b
+}
+
+// SourceUnderDir reports whether the config file at sourcePath lives in dir or
+// any directory below it and, if so, returns its path relative to dir. Paths
+// are compared as in SourceInDir.
+func SourceUnderDir(sourcePath, dir string) (string, bool) {
+	src := canonicalFile(sourcePath)
+	base := canonicalDir(dir)
+	a, b := src, base
+	if caseInsensitive() {
+		a, b = strings.ToLower(a), strings.ToLower(b)
+	}
+	if !strings.HasPrefix(a, strings.TrimSuffix(b, string(filepath.Separator))+string(filepath.Separator)) {
+		return "", false
+	}
+	rel, err := filepath.Rel(base, src)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		rel = src
+	}
+	return rel, true
+}
+
+// SamePath reports whether a and b name the same config file, comparing their
+// directories as in SourceInDir.
+func SamePath(a, b string) bool {
+	ca, cb := canonicalFile(a), canonicalFile(b)
+	if caseInsensitive() {
+		return strings.EqualFold(ca, cb)
+	}
+	return ca == cb
+}
+
+func caseInsensitive() bool {
+	return runtime.GOOS == "windows" || runtime.GOOS == "darwin"
+}
+
+// canonicalFile resolves p's directory as canonicalDir does and keeps its name.
+func canonicalFile(p string) string {
+	return filepath.Join(canonicalDir(filepath.Dir(p)), filepath.Base(p))
 }
 
 func canonicalDir(p string) string {

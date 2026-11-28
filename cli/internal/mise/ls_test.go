@@ -145,3 +145,30 @@ func TestSourceInDirUnresolvable(t *testing.T) {
 		t.Fatal("nonexistent dirs should fall back to cleaned abs path comparison")
 	}
 }
+
+func TestSourceUnderDir(t *testing.T) {
+	parent := t.TempDir()
+	vault := filepath.Join(parent, "vault")
+	if err := os.MkdirAll(filepath.Join(vault, ".config"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(vault, ".config", "mise.toml"), "")
+	link := filepath.Join(t.TempDir(), "link")
+	symlinked := os.Symlink(vault, link) == nil
+	for _, tc := range []struct {
+		src, dir string
+		rel      string
+		ok       bool
+	}{
+		{filepath.Join(vault, ".config", "mise.toml"), vault, filepath.Join(".config", "mise.toml"), true},
+		{filepath.Join(vault, "mise.toml"), vault, "mise.toml", true},
+		{filepath.Join(parent, "mise.toml"), vault, "", false},
+		{filepath.Join(parent, "vault2", "mise.toml"), vault, "", false},
+		{filepath.Join(link, ".config", "mise.toml"), vault, filepath.Join(".config", "mise.toml"), symlinked},
+	} {
+		rel, ok := SourceUnderDir(tc.src, tc.dir)
+		if ok != tc.ok || rel != tc.rel {
+			t.Errorf("SourceUnderDir(%q, %q) = %q, %v; want %q, %v", tc.src, tc.dir, rel, ok, tc.rel, tc.ok)
+		}
+	}
+}

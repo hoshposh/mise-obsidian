@@ -547,7 +547,8 @@ func TestLockMissingToolIsFatal(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error")
 	}
-	if want := "mise.lock has no entry for " + tpl + " — run mise install and commit mise.lock"; err.Error() != want {
+	if want := "mise.lock has no entry for " + tpl + " — run mise install and commit mise.lock" +
+		" (lockfiles must be enabled: mise settings set lockfile true)"; err.Error() != want {
 		t.Fatalf("error = %q, want %q", err, want)
 	}
 	if len(res.Lines) != 0 || exists(filepath.Join(e.root, ".obsidian", "plugins")) {
@@ -651,5 +652,11 @@ func TestDryRunMatchesRealRun(t *testing.T) {
 	}
 	if !reflect.DeepEqual(dry.Warnings, real.Warnings) || dry.Changed != real.Changed || dry.Failed != real.Failed {
 		t.Fatalf("dry %+v differs from real %+v", dry, real)
+	}
+}
+
+func TestCheckPluginIDRejectsEmpty(t *testing.T) {
+	if err := checkPluginID(""); err == nil {
+		t.Fatal("empty plugin id accepted")
 	}
 }

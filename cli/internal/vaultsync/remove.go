@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"mise-obsidian/cli/internal/vault"
 )
@@ -21,10 +22,12 @@ type removal struct {
 }
 
 // planRemovals decides, without writing anything, which recorded plugins to
-// remove: those whose tool is not in declared and whose id is not being
-// installed or kept by a declared tool (claimed). Ids that are not a safe
-// single path component are reported and left alone.
-func planRemovals(v *vault.Vault, record vault.Record, declared map[string]bool, claimed map[string]string, res *Result) []removal {
+// remove: those recorded under backend whose tool is not in declared and whose
+// id is not being installed or kept by a declared tool (claimed). Entries
+// recorded under another backend are left alone, since declared only holds
+// this backend's tools. Ids that are not a safe single path component are
+// reported and left alone.
+func planRemovals(v *vault.Vault, record vault.Record, backend string, declared map[string]bool, claimed map[string]string, res *Result) []removal {
 	ids := make([]string, 0, len(record.Plugins))
 	for id := range record.Plugins {
 		ids = append(ids, id)
@@ -34,7 +37,7 @@ func planRemovals(v *vault.Vault, record vault.Record, declared map[string]bool,
 	var out []removal
 	for _, id := range ids {
 		rec := record.Plugins[id]
-		if declared[rec.Tool] {
+		if !strings.HasPrefix(rec.Tool, backend+":") || declared[rec.Tool] {
 			continue
 		}
 		if _, ok := claimed[id]; ok {

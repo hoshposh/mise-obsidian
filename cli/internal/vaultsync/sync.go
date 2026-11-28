@@ -60,8 +60,11 @@ type action struct {
 	oldVersion string // actUpdate only
 }
 
-// Run syncs the declared plugins into the vault. A non-nil error is fatal and
-// means nothing was written. Per-plugin problems are reported in the Result.
+// Run syncs the declared plugins into the vault. A non-nil error is fatal.
+// Errors from checking, loading and planning come before any write, so nothing
+// was written; an error saving community-plugins.json or mise-managed.json
+// comes after plugin files were already copied or removed, and the Result
+// lists those changes. Per-plugin problems are reported in the Result.
 func Run(ctx context.Context, m mise.Runner, opts Options) (Result, error) {
 	backend := opts.Backend
 	if backend == "" {
@@ -214,7 +217,8 @@ func checkLock(v *vault.Vault, backend string, coverage bool) error {
 	}
 	for _, tool := range sortedKeys(declared) {
 		if !locked[tool] {
-			return fmt.Errorf("mise.lock has no entry for %s — run mise install and commit mise.lock", tool)
+			return fmt.Errorf("mise.lock has no entry for %s — run mise install and commit mise.lock"+
+				" (lockfiles must be enabled: mise settings set lockfile true)", tool)
 		}
 	}
 	return nil
@@ -244,10 +248,16 @@ func sortedKeys(set map[string]bool) []string {
 // plan resolves the declared tools and decides, without writing anything,
 // what to do for each plugin, and which recorded plugins to remove. Problems
 // with individual tools are appended to res as warnings; a duplicate plugin
-// id is fatal. If any declared tool is unresolved or not installed, nothing is removed.
+// id is fatal. If any declared tool is unresolved or not installed, or mise
+// reports a backend tool from a config file in the vault that obsidian-mise
+// does not read, nothing is removed.
 // A declared tool in hookInstalled uses that entry instead of what mise resolved.
 func plan(ctx context.Context, m mise.Runner, v *vault.Vault, backend string, record vault.Record, hookInstalled map[string]mise.ToolEntry, res *Result) ([]action, []removal, error) {
-	declared, err := mise.DeclaredTools(v.Root, backend)
+	files, err := mise.ConfigFiles(v.Root)
+	if err != nil {
+		return nil, nil, err
+	}
+	declared, err := mise.DeclaredToolsIn(files, backend)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -255,6 +265,7 @@ func plan(ctx context.Context, m mise.Runner, v *vault.Vault, backend string, re
 	if err != nil {
 		return nil, nil, err
 	}
+	unread := warnUnreadSources(entries, v.Root, backend, files, res)
 
 	var actions []action
 	toolByID := map[string]string{}
@@ -296,14 +307,45 @@ func plan(ctx context.Context, m mise.Runner, v *vault.Vault, backend string, re
 		}
 		actions = append(actions, a)
 	}
-	if unresolved || blocked {
-		if !unresolved {
+	if unresolved || blocked || unread {
+		if !unresolved && !unread {
 			res.Warnings = append(res.Warnings,
 				"! skipping removals this run until all declared plugins are installed")
 		}
 		return actions, nil, nil
 	}
-	return actions, planRemovals(v, record, declared, toolByID, res), nil
+	return actions, planRemovals(v, record, backend, declared, toolByID, res), nil
+}
+
+// warnUnreadSources warns about each backend tool that mise reports from a
+// config file inside the vault tree other than the files obsidian-mise reads
+// (such as .config/mise.toml), and reports whether there was any. Removal is
+// decided from the files read, so such a tool would look undeclared.
+func warnUnreadSources(entries map[string][]mise.ToolEntry, vaultRoot, backend string, files []string, res *Result) bool {
+	tools := make([]string, 0, len(entries))
+	for tool := range entries {
+		if strings.HasPrefix(tool, backend+":") {
+			tools = append(tools, tool)
+		}
+	}
+	sort.Strings(tools)
+	found := false
+	for _, tool := range tools {
+		for _, e := range entries[tool] {
+			if e.Source.Path == "" {
+				continue
+			}
+			rel, inVault := mise.SourceUnderDir(e.Source.Path, vaultRoot)
+			if !inVault || slices.ContainsFunc(files, func(f string) bool { return mise.SamePath(f, e.Source.Path) }) {
+				continue
+			}
+			res.Warnings = append(res.Warnings, fmt.Sprintf(
+				"! %s is declared in %s, which obsidian-mise does not read; skipping removals this run", tool, rel))
+			found = true
+			break
+		}
+	}
+	return found
 }
 
 // firstInVault returns the first entry whose config source lives in vaultRoot.
@@ -319,7 +361,7 @@ func firstInVault(entries []mise.ToolEntry, vaultRoot string) (mise.ToolEntry, b
 // checkPluginID rejects ids that are not a single safe path component, since
 // the id names the plugin folder inside the vault.
 func checkPluginID(id string) error {
-	if id == "." || id == ".." || strings.ContainsAny(id, "/\\\x00") {
+	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, "/\\\x00") {
 		return fmt.Errorf("unsafe plugin id %q in manifest.json", id)
 	}
 	return nil

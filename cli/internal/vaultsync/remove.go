@@ -8,7 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	"mise-obsidian/cli/internal/vault"
+	"github.com/hoshposh/mise-obsidian/cli/internal/vault"
 )
 
 // removal is one planned deletion of a recorded plugin that is no longer

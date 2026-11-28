@@ -9,8 +9,8 @@ import (
 	"io"
 	"os"
 
-	"mise-obsidian/cli/internal/mise"
-	"mise-obsidian/cli/internal/vaultsync"
+	"github.com/hoshposh/mise-obsidian/cli/internal/mise"
+	"github.com/hoshposh/mise-obsidian/cli/internal/vaultsync"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".

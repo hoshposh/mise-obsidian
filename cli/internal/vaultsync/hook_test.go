@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"mise-obsidian/cli/internal/mise"
+	"github.com/hoshposh/mise-obsidian/cli/internal/mise"
 )
 
 // hookSync runs sync as the mise postinstall hook does, with installed set

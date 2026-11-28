@@ -12,8 +12,8 @@ import (
 	"sort"
 	"strings"
 
-	"mise-obsidian/cli/internal/mise"
-	"mise-obsidian/cli/internal/vault"
+	"github.com/hoshposh/mise-obsidian/cli/internal/mise"
+	"github.com/hoshposh/mise-obsidian/cli/internal/vault"
 )
 
 // Options configures a sync run.

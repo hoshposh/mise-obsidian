@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"mise-obsidian/cli/internal/mise"
-	"mise-obsidian/cli/internal/vault"
+	"github.com/hoshposh/mise-obsidian/cli/internal/mise"
+	"github.com/hoshposh/mise-obsidian/cli/internal/vault"
 )
 
 type fakeRunner struct {

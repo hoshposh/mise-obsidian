@@ -1,4 +1,4 @@
-module mise-obsidian/cli
+module github.com/hoshposh/mise-obsidian/cli
 
 go 1.26.11
 

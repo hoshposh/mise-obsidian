@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"mise-obsidian/cli/internal/mise"
+	"github.com/hoshposh/mise-obsidian/cli/internal/mise"
 )
 
 type fakeRunner struct {

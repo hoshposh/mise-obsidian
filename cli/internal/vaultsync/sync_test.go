@@ -446,3 +446,35 @@ func TestNotAVault(t *testing.T) {
 		t.Fatal("expected error")
 	}
 }
+
+func TestSwitchingDeclaringKeyRetagsRecord(t *testing.T) {
+	keyA, keyB := "obsidian:dataview", "obsidian:github:blacksmithgu/obsidian-dataview"
+	e := newEnv(t, keyA)
+	e.install(keyA, "dataview", "dataview", "0.5.70", true)
+	e.mustSync()
+	before := map[string]string{}
+	for _, f := range vault.ReleaseFiles {
+		before[f] = readFile(t, e.pluginFile("dataview", f))
+	}
+
+	// Redeclare the same plugin under a different key.
+	writeFile(t, filepath.Join(e.root, "mise.toml"), fmt.Sprintf("[tools]\n%q = \"latest\"\n", keyB))
+	writeFile(t, filepath.Join(e.root, "mise.lock"), fmt.Sprintf("[[tools.%q]]\nversion = \"1\"\n", keyB))
+	e.run.tools = map[string][]mise.ToolEntry{keyB: e.run.tools[keyA]}
+
+	res := e.mustSync()
+	if len(res.Lines) != 0 || len(res.Warnings) != 0 || res.Changed || res.Failed {
+		t.Fatalf("expected silent retag, got %+v", res)
+	}
+	if got := e.record().Plugins["dataview"].Tool; got != keyB {
+		t.Fatalf("record Tool = %q, want %q", got, keyB)
+	}
+	for _, f := range vault.ReleaseFiles {
+		if readFile(t, e.pluginFile("dataview", f)) != before[f] {
+			t.Fatalf("%s changed", f)
+		}
+	}
+	if got := e.enabled(); !reflect.DeepEqual(got, []string{"dataview"}) {
+		t.Fatalf("enabled = %v", got)
+	}
+}

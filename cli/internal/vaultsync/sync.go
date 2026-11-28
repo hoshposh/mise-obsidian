@@ -41,6 +41,7 @@ const (
 	actUpdate                    // recorded plugin, version changed
 	actRestore                   // recorded plugin, files differ from record
 	actAdopt                     // unrecorded plugin with release files on disk
+	actRetag                     // recorded plugin unchanged, but declared under a different tool key
 )
 
 // action is one planned change to a single plugin folder.
@@ -82,7 +83,16 @@ func Run(ctx context.Context, m mise.Runner, opts Options) (Result, error) {
 
 	// Apply phase: the first write happens here.
 	enabledChanged := false
+	recordChanged := false
 	for _, a := range actions {
+		if a.kind == actRetag {
+			// Keep the record's tool key current without touching any files.
+			entry := record.Plugins[a.id]
+			entry.Tool = a.tool
+			record.Plugins[a.id] = entry
+			recordChanged = true
+			continue
+		}
 		entry, err := apply(v, a, record)
 		if err != nil {
 			res.Warnings = append(res.Warnings, fmt.Sprintf("! %s: %v", a.id, err))
@@ -91,6 +101,7 @@ func Run(ctx context.Context, m mise.Runner, opts Options) (Result, error) {
 		}
 		record.Plugins[a.id] = entry
 		res.Changed = true
+		recordChanged = true
 		switch a.kind {
 		case actInstall:
 			res.Lines = append(res.Lines, fmt.Sprintf("+ %s %s", a.id, a.version))
@@ -116,7 +127,7 @@ func Run(ctx context.Context, m mise.Runner, opts Options) (Result, error) {
 			return res, err
 		}
 	}
-	if res.Changed {
+	if recordChanged {
 		if err := v.SaveRecord(record); err != nil {
 			return res, err
 		}
@@ -206,7 +217,11 @@ func decide(v *vault.Vault, record vault.Record, a *action) bool {
 			return true
 		}
 		if matchesRecord(dir, rec) {
-			return false
+			if rec.Tool == a.tool {
+				return false
+			}
+			a.kind = actRetag
+			return true
 		}
 		a.kind = actRestore
 		return true

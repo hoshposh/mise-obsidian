@@ -122,7 +122,7 @@ Names are provisional (author's call before publishing).
 ```toml
 # <vault>/mise.toml
 [tools]
-"github:<owner>/obsidian-mise"      = "latest"          # the sync CLI
+"github:hoshposh/mise-obsidian"      = "latest"          # the sync CLI
 "obsidian:dataview"                 = "latest"
 "obsidian:templater-obsidian"       = "2.9.1"
 "obsidian:github:someone/beta-thing" = { version = "latest", prerelease = true }
@@ -131,7 +131,7 @@ Names are provisional (author's call before publishing).
 postinstall = "obsidian-mise sync"
 ```
 
-Plus, once per machine: `mise plugins install obsidian https://github.com/<owner>/mise-obsidian`.
+Plus, once per machine: `mise plugins install obsidian https://github.com/hoshposh/mise-obsidian`.
 
 Day to day: `mise install` (install + sync, always), `mise outdated`, `mise up` (syncs only if
 it installed something — follow with `mise install` if another vault already fetched the new

@@ -23,7 +23,7 @@ Requires **mise 2026.11.10 or newer**. Works on Linux, macOS and Windows.
 Once per machine:
 
 ```sh
-mise plugins install obsidian https://github.com/<owner>/mise-obsidian
+mise plugins install obsidian https://github.com/hoshposh/mise-obsidian
 mise settings set lockfile true
 ```
 
@@ -35,7 +35,7 @@ Create `mise.toml` in the vault root, next to the `.obsidian/` folder:
 
 ```toml
 [tools]
-"github:<owner>/mise-obsidian" = "latest"   # installs the obsidian-mise CLI
+"github:hoshposh/mise-obsidian" = "latest"   # installs the obsidian-mise CLI
 "obsidian:dataview" = "latest"
 "obsidian:templater-obsidian" = "2.9.1"
 "obsidian:github:someone/beta-thing" = { version = "latest", prerelease = true }

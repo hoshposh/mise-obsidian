@@ -76,6 +76,15 @@ func runSync(args []string, stdout, stderr io.Writer, m mise.Runner) int {
 		}
 		opts.Vault = cwd
 	}
+	// mise sets MISE_INSTALLED_TOOLS for postinstall hooks.
+	if env, ok := os.LookupEnv("MISE_INSTALLED_TOOLS"); ok {
+		installed, err := mise.ParseInstalledTools(env)
+		if err != nil {
+			fmt.Fprintln(stderr, "! ignoring malformed MISE_INSTALLED_TOOLS")
+		} else {
+			opts.InstalledTools = installed
+		}
+	}
 
 	res, err := vaultsync.Run(context.Background(), m, opts)
 	// Print whatever happened before reporting a fatal error: files may have

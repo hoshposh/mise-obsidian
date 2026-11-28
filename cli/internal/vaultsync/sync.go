@@ -22,6 +22,13 @@ type Options struct {
 	Backend     string // defaults to "obsidian"
 	DryRun      bool   // plan and report, but write nothing
 	AllowNoLock bool   // do not require mise.lock to exist or cover the declared tools
+
+	// InstalledTools is MISE_INSTALLED_TOOLS when sync runs as a mise
+	// postinstall hook (non-nil, even if empty), and nil otherwise. mise runs
+	// the hook before it writes the config and mise.lock, so in hook mode the
+	// lock need not cover the declared tools yet, and a declared tool listed
+	// here is synced at this version instead of what `mise ls` resolves.
+	InstalledTools []mise.InstalledTool
 }
 
 // Result is the outcome of a sync run. Lines go to stdout, Warnings to stderr.
@@ -66,7 +73,7 @@ func Run(ctx context.Context, m mise.Runner, opts Options) (Result, error) {
 		return Result{}, err
 	}
 	if !opts.AllowNoLock {
-		if err := checkLock(v, backend); err != nil {
+		if err := checkLock(v, backend, opts.InstalledTools == nil); err != nil {
 			return Result{}, err
 		}
 	}
@@ -80,7 +87,7 @@ func Run(ctx context.Context, m mise.Runner, opts Options) (Result, error) {
 	}
 
 	var res Result
-	actions, removals, err := plan(ctx, m, v, backend, record, &res)
+	actions, removals, err := plan(ctx, m, v, backend, record, hookEntries(opts.InstalledTools), &res)
 	if err != nil {
 		return Result{}, err
 	}
@@ -173,10 +180,11 @@ func Run(ctx context.Context, m mise.Runner, opts Options) (Result, error) {
 	return res, nil
 }
 
-// checkLock requires mise.lock to exist and to list every backend tool
-// declared in the vault's shared config. Tools in mise.local.toml are not
-// written to mise.lock by mise, so only mise.toml and .mise.toml count.
-func checkLock(v *vault.Vault, backend string) error {
+// checkLock requires mise.lock to exist and, when coverage is set, to list
+// every backend tool declared in the vault's shared config. Tools in
+// mise.local.toml are not written to mise.lock by mise, so only mise.toml and
+// .mise.toml count.
+func checkLock(v *vault.Vault, backend string, coverage bool) error {
 	locked, exists, err := mise.LockedTools(v.Root)
 	if err != nil {
 		return err
@@ -186,6 +194,9 @@ func checkLock(v *vault.Vault, backend string) error {
 			"Without it, machines sharing this vault can resolve different plugin versions.\n"+
 			"Create it with:  touch mise.lock && mise install   (lockfiles must be enabled: mise settings set lockfile true)\n"+
 			"Single-machine vault? Re-run with --allow-no-lock.", filepath.Join(v.Root, "mise.lock"))
+	}
+	if !coverage {
+		return nil
 	}
 	all, err := mise.ConfigFiles(v.Root)
 	if err != nil {
@@ -209,6 +220,18 @@ func checkLock(v *vault.Vault, backend string) error {
 	return nil
 }
 
+// hookEntries turns MISE_INSTALLED_TOOLS into installed entries by tool name.
+// As with `mise ls`, the first entry for a name wins.
+func hookEntries(installed []mise.InstalledTool) map[string]mise.ToolEntry {
+	entries := map[string]mise.ToolEntry{}
+	for _, t := range installed {
+		if _, seen := entries[t.Name]; !seen {
+			entries[t.Name] = mise.ToolEntry{Version: t.Version, InstallPath: t.InstallPath, Installed: true, Active: true}
+		}
+	}
+	return entries
+}
+
 func sortedKeys(set map[string]bool) []string {
 	keys := make([]string, 0, len(set))
 	for k := range set {
@@ -222,7 +245,8 @@ func sortedKeys(set map[string]bool) []string {
 // what to do for each plugin, and which recorded plugins to remove. Problems
 // with individual tools are appended to res as warnings; a duplicate plugin
 // id is fatal. If any declared tool is unresolved or not installed, nothing is removed.
-func plan(ctx context.Context, m mise.Runner, v *vault.Vault, backend string, record vault.Record, res *Result) ([]action, []removal, error) {
+// A declared tool in hookInstalled uses that entry instead of what mise resolved.
+func plan(ctx context.Context, m mise.Runner, v *vault.Vault, backend string, record vault.Record, hookInstalled map[string]mise.ToolEntry, res *Result) ([]action, []removal, error) {
 	declared, err := mise.DeclaredTools(v.Root, backend)
 	if err != nil {
 		return nil, nil, err
@@ -237,6 +261,9 @@ func plan(ctx context.Context, m mise.Runner, v *vault.Vault, backend string, re
 	unresolved, blocked := false, false // blocked: a declared tool is not installed or has an unknown plugin id
 	for _, tool := range sortedKeys(declared) {
 		entry, ok := firstInVault(entries[tool], v.Root)
+		if hooked, inHook := hookInstalled[tool]; inHook {
+			entry, ok = hooked, true
+		}
 		if !ok {
 			res.Warnings = append(res.Warnings,
 				fmt.Sprintf("! mise could not resolve %s; skipping removals this run", tool))

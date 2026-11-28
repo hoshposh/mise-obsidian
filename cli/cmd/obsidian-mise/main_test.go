@@ -225,3 +225,28 @@ func TestSyncPrintsResultBeforeFatalError(t *testing.T) {
 		t.Fatalf("stderr=%q", errOut)
 	}
 }
+
+func TestSyncHookModeFromEnv(t *testing.T) {
+	root, m := newVault(t, []string{"obsidian:a"})
+	writeFile(t, filepath.Join(root, "mise.lock"), "") // mise writes it after the hook
+	e := m.tools["obsidian:a"][0]
+	t.Setenv("MISE_INSTALLED_TOOLS", fmt.Sprintf(`[{"name":"obsidian:a","version":%q,"install_path":%q}]`, e.Version, e.InstallPath))
+	code, out, errOut := runCLI(t, m, "sync", "--vault", root)
+	if code != 0 || !strings.Contains(out, "+ plugin-0 1.0.0") {
+		t.Fatalf("code=%d stdout=%q stderr=%q", code, out, errOut)
+	}
+}
+
+func TestSyncMalformedInstalledToolsEnv(t *testing.T) {
+	root, m := newVault(t, []string{"obsidian:a"})
+	writeFile(t, filepath.Join(root, "mise.lock"), "")
+	t.Setenv("MISE_INSTALLED_TOOLS", "not json")
+	code, _, errOut := runCLI(t, m, "sync", "--vault", root)
+	if !strings.Contains(errOut, "! ignoring malformed MISE_INSTALLED_TOOLS\n") {
+		t.Fatalf("stderr lacks the warning: %q", errOut)
+	}
+	// Normal mode: the lock must cover the declared tools.
+	if code != 1 || !strings.Contains(errOut, "mise.lock has no entry for obsidian:a") {
+		t.Fatalf("code=%d stderr=%q, want the lock coverage error", code, errOut)
+	}
+}

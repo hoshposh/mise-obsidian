@@ -19,6 +19,9 @@ type removal struct {
 	// modified is true when a file that exists on disk no longer matches the
 	// recorded hash.
 	modified bool
+	// forget is true when the plugin folder is a link: nothing is deleted,
+	// only the record entry is dropped.
+	forget bool
 }
 
 // planRemovals decides, without writing anything, which recorded plugins to
@@ -26,7 +29,8 @@ type removal struct {
 // id is not being installed or kept by a declared tool (claimed). Entries
 // recorded under another backend are left alone, since declared only holds
 // this backend's tools. Ids that are not a safe single path component are
-// reported and left alone.
+// reported and left alone. A plugin whose folder is a link is never deleted
+// through: it is reported and only dropped from the record.
 func planRemovals(v *vault.Vault, record vault.Record, backend string, declared map[string]bool, claimed map[string]string, res *Result) []removal {
 	ids := make([]string, 0, len(record.Plugins))
 	for id := range record.Plugins {
@@ -46,6 +50,18 @@ func planRemovals(v *vault.Vault, record vault.Record, backend string, declared 
 		if checkPluginID(id) != nil {
 			res.Warnings = append(res.Warnings, fmt.Sprintf("! unsafe plugin id %q in mise-managed.json; not removed", id))
 			res.Failed = true
+			continue
+		}
+		target, linked, err := v.PluginLink(id)
+		if err != nil {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("! %s: %v", id, err))
+			res.Failed = true
+			continue
+		}
+		if linked {
+			res.Warnings = append(res.Warnings,
+				linkWarning(id, target, "not removing it (remove the link yourself)"))
+			out = append(out, removal{id: id, forget: true})
 			continue
 		}
 		r := removal{id: id}
@@ -74,6 +90,9 @@ func planRemovals(v *vault.Vault, record vault.Record, backend string, declared 
 // leaves it empty. Missing files are skipped; anything else in the folder
 // (data.json, user files) is left alone.
 func (r removal) execute(v *vault.Vault) error {
+	if err := refuseLink(v, r.id); err != nil {
+		return err
+	}
 	dir := v.PluginDir(r.id)
 	for _, name := range r.files {
 		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {

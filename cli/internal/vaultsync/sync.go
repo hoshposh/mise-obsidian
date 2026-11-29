@@ -48,6 +48,7 @@ const (
 	actRestore                   // recorded plugin, files differ from record
 	actAdopt                     // unrecorded plugin with release files on disk
 	actRetag                     // recorded plugin unchanged, but declared under a different tool key
+	actForget                    // recorded plugin whose folder is a link: drop it from the record only
 )
 
 // action is one planned change to a single plugin folder.
@@ -111,6 +112,13 @@ func Run(ctx context.Context, m mise.Runner, opts Options) (Result, error) {
 			}
 			continue
 		}
+		if a.kind == actForget {
+			if !dry {
+				delete(record.Plugins, a.id)
+				recordChanged = true
+			}
+			continue
+		}
 		if !dry {
 			entry, err := apply(v, a, record)
 			if err != nil {
@@ -142,6 +150,13 @@ func Run(ctx context.Context, m mise.Runner, opts Options) (Result, error) {
 
 	// Removals come after installs and updates.
 	for _, r := range removals {
+		if r.forget {
+			if !dry {
+				delete(record.Plugins, r.id)
+				recordChanged = true
+			}
+			continue
+		}
 		if !dry {
 			if err := r.execute(v); err != nil {
 				res.Warnings = append(res.Warnings, fmt.Sprintf("! %s: %v", r.id, err))
@@ -301,6 +316,23 @@ func plan(ctx context.Context, m mise.Runner, v *vault.Vault, backend string, re
 		}
 		toolByID[id] = tool
 
+		// A linked folder points outside the vault's control (often a plugin's
+		// development repo): never write, or read hashes, through it.
+		target, linked, err := v.PluginLink(id)
+		if err != nil {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("! %s: %v", id, err))
+			res.Failed = true
+			continue
+		}
+		if linked {
+			res.Warnings = append(res.Warnings,
+				linkWarning(id, target, "not touching it (remove the link to let mise manage it)"))
+			if _, recorded := record.Plugins[id]; recorded {
+				actions = append(actions, action{kind: actForget, tool: tool, id: id})
+			}
+			continue
+		}
+
 		a := action{tool: tool, id: id, srcDir: entry.InstallPath, version: entry.Version}
 		if !decide(v, record, &a) {
 			continue
@@ -356,6 +388,30 @@ func firstInVault(entries []mise.ToolEntry, vaultRoot string) (mise.ToolEntry, b
 		}
 	}
 	return mise.ToolEntry{}, false
+}
+
+// linkWarning reports that the plugin folder for id is a link to target
+// (omitted if unknown), followed by what sync does about it.
+func linkWarning(id, target, what string) string {
+	to := ""
+	if target != "" {
+		to = " to " + target
+	}
+	return fmt.Sprintf("! %s: .obsidian/plugins/%s is a symlink%s; %s", id, id, to, what)
+}
+
+// refuseLink returns an error if the plugin folder for id is a link, or its
+// type cannot be checked. Plan skips linked folders already; this guards the
+// writes themselves.
+func refuseLink(v *vault.Vault, id string) error {
+	_, linked, err := v.PluginLink(id)
+	if err != nil {
+		return err
+	}
+	if linked {
+		return fmt.Errorf(".obsidian/plugins/%s is a symlink; not writing through it", id)
+	}
+	return nil
 }
 
 // checkPluginID rejects ids that are not a single safe path component, since
@@ -435,6 +491,9 @@ func apply(v *vault.Vault, a action, record vault.Record) (vault.RecordEntry, er
 		}
 	}
 
+	if err := refuseLink(v, a.id); err != nil {
+		return vault.RecordEntry{}, err
+	}
 	dir := v.PluginDir(a.id)
 	files := map[string]string{}
 	for _, name := range vault.ReleaseFiles {

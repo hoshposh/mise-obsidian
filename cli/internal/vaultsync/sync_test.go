@@ -608,6 +608,15 @@ func snapshotTree(t *testing.T, root string) map[string]string {
 			snap[path+"/"] = ""
 			return nil
 		}
+		if d.Type()&os.ModeSymlink != 0 {
+			// Not followed: a link is recorded by where it points.
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			snap[path] = "symlink:" + target
+			return nil
+		}
 		b, err := os.ReadFile(path)
 		if err != nil {
 			return err

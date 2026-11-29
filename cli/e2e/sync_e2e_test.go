@@ -303,3 +303,39 @@ func checkCleanInstall(t *testing.T, s *Sandbox, vault, when string) {
 		t.Errorf("working tree dirty after obsidian-mise sync %s:\n%s", when, st)
 	}
 }
+
+// A plugin folder that is a symlink (here, to the plugin's development repo)
+// must never be written through.
+func TestSymlinkedPluginFolderUntouched(t *testing.T) {
+	s := newSandbox(t, versionsFixture(t))
+	vault := newLockedVault(s, "vault", vaultToml)
+	devRepo := filepath.Join(s.root, "dev", "dataview")
+	if err := os.MkdirAll(devRepo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const devMain = "// dataview development build\n"
+	writeFile(t, filepath.Join(devRepo, "main.js"), devMain)
+	plugins := filepath.Join(vault, ".obsidian", "plugins")
+	if err := os.MkdirAll(plugins, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(devRepo, filepath.Join(plugins, "dataview")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	out := mustMise(t, s, vault, "install")
+	if got, err := os.ReadFile(filepath.Join(devRepo, "main.js")); err != nil || string(got) != devMain {
+		t.Errorf("dev repo main.js = %q (err %v), want it unchanged", got, err)
+	}
+	for _, name := range []string{"manifest.json", "styles.css"} {
+		if _, err := os.Stat(filepath.Join(devRepo, name)); !os.IsNotExist(err) {
+			t.Errorf("%s written into the dev repo (stat err = %v)", name, err)
+		}
+	}
+	if !strings.Contains(out, "is a symlink to") {
+		t.Errorf("mise install output lacks the symlink warning:\n%s", out)
+	}
+	if strings.Contains(out, "Postinstall hook") {
+		t.Errorf("mise install output reports a hook failure:\n%s", out)
+	}
+}

@@ -40,3 +40,26 @@ func Open(path string) (*Vault, error) {
 func (v *Vault) PluginDir(id string) string {
 	return filepath.Join(v.Root, ".obsidian", "plugins", id)
 }
+
+// PluginLink reports whether the plugin folder for id is a link: a symlink,
+// or, on Windows, a directory junction (reported as irregular). target is
+// where the link points, or "" if that cannot be read. A missing folder is
+// not linked and not an error.
+func (v *Vault) PluginLink(id string) (target string, linked bool, err error) {
+	dir := v.PluginDir(id)
+	info, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if info.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 {
+		return "", false, nil
+	}
+	target, err = os.Readlink(dir)
+	if err != nil {
+		target = ""
+	}
+	return target, true, nil
+}

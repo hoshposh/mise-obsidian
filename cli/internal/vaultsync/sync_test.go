@@ -500,7 +500,12 @@ func TestNoLockIsFatal(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error")
 	}
-	want := e.root + "/mise.lock not found.\n" +
+	// The vault root is symlink-resolved (macOS /var → /private/var).
+	root, err2 := filepath.EvalSymlinks(e.root)
+	if err2 != nil {
+		t.Fatal(err2)
+	}
+	want := root + "/mise.lock not found.\n" +
 		"Without it, machines sharing this vault can resolve different plugin versions.\n" +
 		"Create it with:  touch mise.lock && mise install   (lockfiles must be enabled: mise settings set lockfile true)\n" +
 		"Single-machine vault? Re-run with --allow-no-lock."

@@ -7,6 +7,12 @@ updates them like any other tool.
 It covers official community plugins (`obsidian:dataview`) and GitHub-only plugins that would
 otherwise need BRAT (`obsidian:github:owner/repo`).
 
+![mise install syncs three plugins into a vault, then mise use upgrades one](docs/demo.gif)
+
+Obsidian then loads them on its next reload:
+
+![Obsidian's Community plugins settings listing Calendar, Dataview and Templater, all enabled](docs/obsidian.png)
+
 It has two parts:
 
 - **`mise-obsidian`**, a mise backend plugin (Lua, at the root of this repo). It resolves a
@@ -218,6 +224,17 @@ turned on), so it runs on your machine only, on Linux or macOS, not in CI.
 The suite turns restricted mode off in that vault, reloads, closes and reopens its window, and
 attaches the debugger to capture console errors. You can work in other apps while it runs, but
 leave that vault's window alone.
+
+### Demo recordings
+
+`mise run demo` re-records `docs/demo.gif` with [VHS](https://github.com/charmbracelet/vhs)
+from `demo/demo.tape`, against a throwaway mise and vault and real plugins from GitHub at pinned
+versions. It uses `GITHUB_TOKEN`, or `gh auth token` when that is not set, to stay under GitHub's
+rate limit.
+
+`mise run demo:obsidian` re-takes `docs/obsidian.png`. Like the Obsidian suite, it needs
+Obsidian running and writes only to the suite's marked vault, whose plugins and mise files it
+replaces.
 
 ## License
 

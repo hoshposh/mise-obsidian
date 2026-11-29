@@ -1,3 +1,13 @@
 [tools]
 go = "1.26"
 "aqua:goreleaser/goreleaser" = "latest"
+vhs = "latest"
+ttyd = "latest"
+
+[tasks.demo]
+description = "Record docs/demo.gif with VHS"
+run = "demo/record.sh"
+
+[tasks."demo:obsidian"]
+description = "Save docs/obsidian.png from the running Obsidian (needs the e2e vault)"
+run = "demo/obsidian-shot.sh"

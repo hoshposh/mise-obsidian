@@ -166,11 +166,15 @@ sync, in a loop. Declare shared plugins in `mise.toml`.
   per hour. Set `GITHUB_TOKEN` (or `GH_TOKEN`) in your environment, as many mise users already
   do. The backend sends it as a bearer token, and tells you to set it if GitHub answers 403 or
   429.
-- **Reload Obsidian after a sync that changed plugins.** `obsidian-mise` prints a reminder.
-  Syncing while the vault is open in Obsidian is safe: Obsidian doesn't pick up the new plugins
-  until you reload it (or reopen the vault), and changing settings in the meantime does not
-  overwrite the `community-plugins.json` the sync wrote. Reload before turning community
-  plugins on or off, though, so Obsidian is working from the updated list.
+- **Close the vault in Obsidian before a sync that upgrades or removes plugins.** When the
+  files of a plugin Obsidian has loaded change or disappear, Obsidian writes its own list of
+  enabled plugins back to `community-plugins.json` a moment later, undoing the sync's edit: a
+  removed plugin stays listed as enabled, and a plugin added in the same sync as an upgrade
+  ends up disabled. A sync that only adds plugins is safe with the vault open.
+- **Reload Obsidian after a sync that changed plugins** (or reopen the vault). `obsidian-mise`
+  prints a reminder. Until then Obsidian runs the old plugins. Changing settings in the
+  meantime does not overwrite `community-plugins.json`, but turning a community plugin on or
+  off does, so reload first.
 - **Checksums are not verified yet.** mise 2026.11.10 has no Lua checksum module, so the digests
   GitHub reports for release assets are not checked. Verification will turn on automatically
   once mise provides the module.
@@ -192,6 +196,28 @@ go test -tags e2e ./e2e/    # needs mise on PATH; uses a local fixture server, n
 
 CI runs the same on Linux, macOS and Windows. Pushing a tag `v*` builds the CLI for
 linux/darwin/windows on amd64 and arm64 with GoReleaser and publishes a GitHub release.
+
+### Tests in Obsidian
+
+A second end-to-end suite checks what Obsidian itself makes of a sync: that synced plugins load,
+that upgrades and removals take effect, and how an open vault reacts to a sync. It drives the
+running Obsidian app through the official Obsidian CLI (Obsidian 1.12 or later, with the CLI
+turned on), so it runs on your machine only, on Linux or macOS, not in CI.
+
+1. Once: create an **empty** vault named `mise-e2e-vault` in Obsidian (or set
+   `OBSIDIAN_E2E_VAULT` to another name). The suite adopts it by writing a `.mise-e2e-vault`
+   marker, then deletes its notes, plugins and mise files on every test. It refuses any other
+   vault, and an unmarked vault that already has notes.
+2. Keep Obsidian running with that vault open, and run:
+
+   ```sh
+   cd cli
+   go test -count=1 -tags 'e2e obsidian' -run Obsidian ./e2e/
+   ```
+
+The suite turns restricted mode off in that vault, reloads, closes and reopens its window, and
+attaches the debugger to capture console errors. You can work in other apps while it runs, but
+leave that vault's window alone.
 
 ## License
 

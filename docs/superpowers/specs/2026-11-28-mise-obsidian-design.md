@@ -214,8 +214,11 @@ Hooks: `BackendListVersions`, `BackendInstall`, `BackendExecEnv` (required);
   remove only our three files (they're ours by record); print a note.
 - **Obsidian is open** while syncing: Obsidian may hold its own copy of
   `community-plugins.json` in memory and write it back. Sync prints a reminder to reload
-  Obsidian when it changed anything. Builder: verify Obsidian's behavior and, if it
-  overwrites the file, document "close the vault or reload after sync".
+  Obsidian when it changed anything. Verified (and pinned by the Obsidian e2e suite,
+  `cli/e2e/obsidian_e2e_test.go`): when a loaded plugin's files change or disappear,
+  Obsidian rewrites the file from memory shortly after, undoing removals and disabling a
+  plugin added alongside an upgrade. Adding plugins alone, and changing other settings, is
+  safe. The README says to close the vault before a sync that upgrades or removes plugins.
 - **Missing `community-plugins.json`** → create it.
 - **`mise` not on PATH / `mise ls` fails** → exit non-zero with mise's stderr.
 

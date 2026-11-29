@@ -120,6 +120,9 @@ Things worth knowing:
 - If a managed plugin's files were changed outside mise (for example by Obsidian's own updater),
   `mise.toml` wins and sync warns that it overwrote them.
 - Records what it manages in `.obsidian/mise-managed.json`.
+- Never writes or deletes through a symlinked (or junctioned) plugin folder, such as a link to
+  a plugin's development repo. Sync leaves that plugin alone with a warning; remove the link to
+  let mise manage it.
 
 ## Sharing a vault between machines with git
 

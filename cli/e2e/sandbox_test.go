@@ -97,6 +97,15 @@ func newSandbox(t *testing.T, f *Fixture) *Sandbox {
 	return s
 }
 
+// AdoptVault lets mise use a vault outside the sandbox root (the Obsidian
+// suite's registered vault): it trusts dir's config and stops mise's config
+// search at dir's parent.
+func (s *Sandbox) AdoptVault(dir string) {
+	sep := string(os.PathListSeparator)
+	s.env["MISE_TRUSTED_CONFIG_PATHS"] += sep + dir
+	s.env["MISE_CEILING_PATHS"] += sep + filepath.Dir(dir)
+}
+
 // SetEnv sets an environment variable for subsequent Mise calls.
 func (s *Sandbox) SetEnv(k, v string) { s.env[k] = v }
 

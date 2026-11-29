@@ -167,9 +167,10 @@ sync, in a loop. Declare shared plugins in `mise.toml`.
   do. The backend sends it as a bearer token, and tells you to set it if GitHub answers 403 or
   429.
 - **Reload Obsidian after a sync that changed plugins.** `obsidian-mise` prints a reminder.
-  What Obsidian does when it is already open during a sync has not been verified yet. It may hold
-  its own copy of `community-plugins.json` and write it back, so the safe routes are to reload
-  Obsidian, or to close the vault before syncing.
+  Syncing while the vault is open in Obsidian is safe: Obsidian doesn't pick up the new plugins
+  until you reload it (or reopen the vault), and changing settings in the meantime does not
+  overwrite the `community-plugins.json` the sync wrote. Reload before turning community
+  plugins on or off, though, so Obsidian is working from the updated list.
 - **Checksums are not verified yet.** mise 2026.11.10 has no Lua checksum module, so the digests
   GitHub reports for release assets are not checked. Verification will turn on automatically
   once mise provides the module.

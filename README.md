@@ -177,8 +177,10 @@ sync, in a loop. Declare shared plugins in `mise.toml`.
   enabled plugins back to `community-plugins.json` a moment later, undoing the sync's edit: a
   removed plugin stays listed as enabled, and a plugin added in the same sync as an upgrade
   ends up disabled. A sync that only adds plugins is safe with the vault open.
-- **Reload Obsidian after a sync that changed plugins** (or reopen the vault). `obsidian-mise`
-  prints a reminder. Until then Obsidian runs the old plugins. Changing settings in the
+- **Reload Obsidian after a sync that changed plugins**: run **Reload app without saving** from
+  the command palette, or reopen the vault. `obsidian-mise` prints a reminder. Until then
+  Obsidian runs the old plugins. Reloading does not get around the close-the-vault advice
+  above: by the time you switch to Obsidian to reload, it has already rewritten the plugin list. Changing settings in the
   meantime does not overwrite `community-plugins.json`, but turning a community plugin on or
   off does, so reload first.
 - **Checksums are not verified yet.** mise 2026.11.10 has no Lua checksum module, so the digests

@@ -78,9 +78,35 @@ func contains(list []string, s string) bool {
 
 func runCLI(t *testing.T, m mise.Runner, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
+	return runCLIWith(t, m, failReloader{t}, args...)
+}
+
+func runCLIWith(t *testing.T, m mise.Runner, rl reloader, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
 	var out, errb bytes.Buffer
-	code = run(args, &out, &errb, m)
+	code = run(args, &out, &errb, m, rl)
 	return code, out.String(), errb.String()
+}
+
+// failReloader fails the test if anything asks Obsidian to reload.
+type failReloader struct{ t *testing.T }
+
+func (f failReloader) Reload(context.Context, string) (string, error) {
+	f.t.Helper()
+	f.t.Fatal("unexpected Obsidian reload")
+	return "", nil
+}
+
+// fakeReloader records the vault roots it was asked to reload.
+type fakeReloader struct {
+	roots []string
+	name  string
+	err   error
+}
+
+func (f *fakeReloader) Reload(_ context.Context, root string) (string, error) {
+	f.roots = append(f.roots, root)
+	return f.name, f.err
 }
 
 const wantReload = "Reload Obsidian to pick up plugin changes."

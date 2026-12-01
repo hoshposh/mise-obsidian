@@ -53,6 +53,22 @@ postinstall = "obsidian-mise sync"
 The hook needs no arguments: `obsidian-mise` reads the vault path from mise, so vault paths
 with spaces work.
 
+**On Linux, add `--reload-obsidian`** so you can sync with the vault open in Obsidian:
+
+```toml
+[hooks]
+postinstall = "obsidian-mise sync --reload-obsidian"
+```
+
+After a sync that changed plugins, `obsidian-mise` tells Obsidian to **Reload app without
+saving** that vault and prints `Reloaded Obsidian (vault <name>).`. It uses Obsidian's own
+command line, so Obsidian's command line interface must be turned on in Obsidian's settings. It
+never starts Obsidian and never opens a vault that is closed: when Obsidian isn't running or the
+vault isn't open, it does nothing and prints the usual reload reminder. A failed reload prints a
+warning and never fails the sync. This is a race: the reload lands about a second after the
+sync, before Obsidian's own delayed rewrite of its plugin list (see Notes), and the Obsidian test
+suite checks that it wins. On macOS and Windows the flag only prints a one-line notice.
+
 Then create an empty lockfile and install:
 
 ```sh
@@ -172,17 +188,19 @@ sync, in a loop. Declare shared plugins in `mise.toml`.
   per hour. Set `GITHUB_TOKEN` (or `GH_TOKEN`) in your environment, as many mise users already
   do. The backend sends it as a bearer token, and tells you to set it if GitHub answers 403 or
   429.
-- **Close the vault in Obsidian before a sync that upgrades or removes plugins.** When the
+- **Close the vault in Obsidian before a sync that upgrades or removes plugins**, unless the
+  hook uses `--reload-obsidian` (Linux), which reloads the vault before this can happen. When the
   files of a plugin Obsidian has loaded change or disappear, Obsidian writes its own list of
   enabled plugins back to `community-plugins.json` a moment later, undoing the sync's edit: a
   removed plugin stays listed as enabled, and a plugin added in the same sync as an upgrade
   ends up disabled. A sync that only adds plugins is safe with the vault open.
-- **Reload Obsidian after a sync that changed plugins**: run **Reload app without saving** from
-  the command palette, or reopen the vault. `obsidian-mise` prints a reminder. Until then
-  Obsidian runs the old plugins. Reloading does not get around the close-the-vault advice
-  above: by the time you switch to Obsidian to reload, it has already rewritten the plugin list. Changing settings in the
-  meantime does not overwrite `community-plugins.json`, but turning a community plugin on or
-  off does, so reload first.
+- **Reload Obsidian after a sync that changed plugins** (`--reload-obsidian` does this for you
+  on Linux): run **Reload app without saving** from the command palette, or reopen the vault.
+  `obsidian-mise` prints a reminder. Until then Obsidian runs the old plugins. Reloading by hand
+  does not get around the close-the-vault advice above: by the time you switch to Obsidian to
+  reload, it has already rewritten the plugin list. Changing settings in the meantime does not
+  overwrite `community-plugins.json`, but turning a community plugin on or off does, so reload
+  first.
 - **Checksums are not verified yet.** mise 2026.11.10 has no Lua checksum module, so the digests
   GitHub reports for release assets are not checked. Verification will turn on automatically
   once mise provides the module.

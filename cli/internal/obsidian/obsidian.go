@@ -69,11 +69,17 @@ func DefaultConfigPath(getenv func(string) string, home string) string {
 	return filepath.Join(home, ".config", "obsidian", "obsidian.json")
 }
 
+// runTimeout bounds one obsidian CLI call.
+var runTimeout = 10 * time.Second
+
 func runObsidian(ctx context.Context, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, runTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "obsidian", args...)
 	cmd.Dir = os.TempDir()
+	// If obsidian leaves a child holding stdout, stop waiting shortly after
+	// the timeout rather than hanging the sync.
+	cmd.WaitDelay = 2 * time.Second
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
@@ -91,20 +97,18 @@ func (c *Client) Reload(ctx context.Context, vaultRoot string) (string, error) {
 	if c.GOOS != "linux" {
 		return "", ErrUnsupported
 	}
-	conn, err := net.DialTimeout("unix", c.SocketPath, time.Second)
-	if err != nil {
-		return "", ErrNotRunning
-	}
-	conn.Close()
-	open, err := c.VaultOpen(vaultRoot)
-	if err != nil {
+	if err := c.stillOpen(vaultRoot); err != nil {
 		return "", err
-	}
-	if !open {
-		return "", ErrVaultNotOpen
 	}
 	name, err := c.VaultName(ctx, vaultRoot)
 	if err != nil {
+		return "", err
+	}
+	// Check again right before the only call that names the vault: it would
+	// start Obsidian if it quit, or reopen the vault if it was closed, in the
+	// meantime. This narrows that window to one process start; it cannot
+	// close it entirely.
+	if err := c.stillOpen(vaultRoot); err != nil {
 		return "", err
 	}
 	out, err := c.Run(ctx, "vault="+name, "command", "id=app:reload")
@@ -117,6 +121,23 @@ func (c *Client) Reload(ctx context.Context, vaultRoot string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("obsidian command id=app:reload: %s", strings.TrimSpace(out))
+}
+
+// stillOpen checks that Obsidian answers on its socket and has the vault open.
+func (c *Client) stillOpen(vaultRoot string) error {
+	conn, err := net.DialTimeout("unix", c.SocketPath, time.Second)
+	if err != nil {
+		return ErrNotRunning
+	}
+	conn.Close()
+	open, err := c.VaultOpen(vaultRoot)
+	if err != nil {
+		return err
+	}
+	if !open {
+		return ErrVaultNotOpen
+	}
+	return nil
 }
 
 // VaultOpen reports whether obsidian.json marks the vault at vaultRoot as
@@ -163,9 +184,13 @@ func (c *Client) VaultName(ctx context.Context, vaultRoot string) (string, error
 	}
 	name := ""
 	for _, v := range vaults {
-		if canonical(v.path) == root {
-			name = v.name
+		if canonical(v.path) != root {
+			continue
 		}
+		if name != "" {
+			return "", fmt.Errorf("Obsidian lists the vault at %s more than once (%q and %q); not reloading", vaultRoot, name, v.name)
+		}
+		name = v.name
 	}
 	if name == "" {
 		return "", fmt.Errorf("Obsidian does not list a vault at %s", vaultRoot)

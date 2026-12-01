@@ -7,8 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // recorder stands in for the obsidian binary: it records every call and
@@ -259,5 +261,102 @@ func TestReloadOutputWithoutExecuted(t *testing.T) {
 	_, err := client(listen(t), openConfig(t, root), r).Reload(context.Background(), root)
 	if err == nil || !strings.Contains(err.Error(), `Error: Command "app:reload" not found.`) {
 		t.Fatalf("err = %v, want the CLI's error output", err)
+	}
+}
+
+// beforeVaults runs a hook when the recorder answers `vaults verbose`, to
+// change the world between the first checks and the reload.
+type hookedRecorder struct {
+	recorder
+	onVaults func()
+}
+
+func (h *hookedRecorder) run(ctx context.Context, args ...string) (string, error) {
+	if len(args) > 0 && args[0] == "vaults" && h.onVaults != nil {
+		h.onVaults()
+	}
+	return h.recorder.run(ctx, args...)
+}
+
+func TestReloadVaultClosedDuringLookup(t *testing.T) {
+	root := newVaultDir(t, "v")
+	cfg := openConfig(t, root)
+	h := &hookedRecorder{recorder: recorder{vaults: "v\t" + root + "\n", reload: "Executed: app:reload\n"}}
+	h.onVaults = func() { // the person closes the vault while we look its name up
+		if err := os.WriteFile(cfg, []byte(`{"vaults":{"a":{"path":"`+root+`","ts":1}}}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := &Client{GOOS: "linux", SocketPath: listen(t), ConfigPath: cfg, Run: h.run}
+	_, err := c.Reload(context.Background(), root)
+	if !errors.Is(err, ErrVaultNotOpen) {
+		t.Fatalf("err = %v, want ErrVaultNotOpen", err)
+	}
+	if h.targetedVault() {
+		t.Fatalf("a vault= call was made: %v", h.calls)
+	}
+}
+
+func TestReloadObsidianQuitDuringLookup(t *testing.T) {
+	root := newVaultDir(t, "v")
+	sock := filepath.Join(t.TempDir(), "s.sock")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Skipf("unix sockets unavailable: %v", err)
+	}
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	h := &hookedRecorder{recorder: recorder{vaults: "v\t" + root + "\n", reload: "Executed: app:reload\n"}}
+	h.onVaults = func() { l.Close() } // Obsidian quits while we look the name up
+	c := &Client{GOOS: "linux", SocketPath: sock, ConfigPath: openConfig(t, root), Run: h.run}
+	_, err = c.Reload(context.Background(), root)
+	if !errors.Is(err, ErrNotRunning) {
+		t.Fatalf("err = %v, want ErrNotRunning", err)
+	}
+	if h.targetedVault() {
+		t.Fatalf("a vault= call was made: %v", h.calls)
+	}
+}
+
+func TestVaultNameSamePathTwice(t *testing.T) {
+	root := newVaultDir(t, "v")
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(root, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	r := &recorder{vaults: "v\t" + root + "\nv-link\t" + link + "\n"}
+	_, err := (&Client{Run: r.run}).VaultName(context.Background(), root)
+	if err == nil || !strings.Contains(err.Error(), "more than once") {
+		t.Fatalf("err = %v, want a listed-more-than-once error", err)
+	}
+}
+
+// An obsidian that leaves a grandchild holding stdout must not hang the sync.
+func TestRunObsidianDoesNotHangOnGrandchild(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("shell script fake")
+	}
+	bin := t.TempDir()
+	script := "#!/bin/sh\n(sleep 30) &\nsleep 30\n"
+	if err := os.WriteFile(filepath.Join(bin, "obsidian"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	defer func(old time.Duration) { runTimeout = old }(runTimeout)
+	runTimeout = 200 * time.Millisecond
+	start := time.Now()
+	_, err := runObsidian(context.Background(), "vaults", "verbose")
+	if err == nil {
+		t.Fatal("want a timeout error")
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("runObsidian took %v; a grandchild holding stdout must not block it", d)
 	}
 }

@@ -2,6 +2,7 @@ package obsidian
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"os"
@@ -75,7 +76,16 @@ func writeConfig(t *testing.T, body string) string {
 }
 
 func openConfig(t *testing.T, root string) string {
-	return writeConfig(t, `{"cli":true,"vaults":{"a":{"path":"`+root+`","ts":1,"open":true},"b":{"path":"/elsewhere","ts":2}}}`)
+	return writeConfig(t, `{"cli":true,"vaults":{"a":{"path":`+q(root)+`,"ts":1,"open":true},"b":{"path":"/elsewhere","ts":2}}}`)
+}
+
+// q JSON-quotes s, so paths with backslashes (Windows) stay valid JSON.
+func q(s string) string {
+	b, err := json.Marshal(s)
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
 }
 
 func newVaultDir(t *testing.T, name string) string {
@@ -98,18 +108,18 @@ func client(sock, cfg string, r *recorder) *Client {
 func TestDefaultPaths(t *testing.T) {
 	env := map[string]string{}
 	get := func(k string) string { return env[k] }
-	if got := DefaultSocketPath(get, "/home/u"); got != "/home/u/.obsidian-cli.sock" {
+	if got := DefaultSocketPath(get, "/home/u"); got != filepath.Join("/home/u", ".obsidian-cli.sock") {
 		t.Errorf("socket without XDG_RUNTIME_DIR = %q", got)
 	}
-	if got := DefaultConfigPath(get, "/home/u"); got != "/home/u/.config/obsidian/obsidian.json" {
+	if got := DefaultConfigPath(get, "/home/u"); got != filepath.Join("/home/u", ".config", "obsidian", "obsidian.json") {
 		t.Errorf("config without XDG_CONFIG_HOME = %q", got)
 	}
 	env["XDG_RUNTIME_DIR"] = "/run/u"
 	env["XDG_CONFIG_HOME"] = "/c"
-	if got := DefaultSocketPath(get, "/home/u"); got != "/run/u/.obsidian-cli.sock" {
+	if got := DefaultSocketPath(get, "/home/u"); got != filepath.Join("/run/u", ".obsidian-cli.sock") {
 		t.Errorf("socket with XDG_RUNTIME_DIR = %q", got)
 	}
-	if got := DefaultConfigPath(get, "/home/u"); got != "/c/obsidian/obsidian.json" {
+	if got := DefaultConfigPath(get, "/home/u"); got != filepath.Join("/c", "obsidian", "obsidian.json") {
 		t.Errorf("config with XDG_CONFIG_HOME = %q", got)
 	}
 }
@@ -159,8 +169,8 @@ func TestReloadStaleSocketFile(t *testing.T) {
 func TestReloadVaultNotOpen(t *testing.T) {
 	root := newVaultDir(t, "v")
 	for name, cfg := range map[string]string{
-		"open absent": `{"vaults":{"a":{"path":"` + root + `","ts":1}}}`,
-		"open false":  `{"vaults":{"a":{"path":"` + root + `","ts":1,"open":false}}}`,
+		"open absent": `{"vaults":{"a":{"path":` + q(root) + `,"ts":1}}}`,
+		"open false":  `{"vaults":{"a":{"path":` + q(root) + `,"ts":1,"open":false}}}`,
 		"other vault": `{"vaults":{"a":{"path":"/elsewhere","ts":1,"open":true}}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -283,7 +293,7 @@ func TestReloadVaultClosedDuringLookup(t *testing.T) {
 	cfg := openConfig(t, root)
 	h := &hookedRecorder{recorder: recorder{vaults: "v\t" + root + "\n", reload: "Executed: app:reload\n"}}
 	h.onVaults = func() { // the person closes the vault while we look its name up
-		if err := os.WriteFile(cfg, []byte(`{"vaults":{"a":{"path":"`+root+`","ts":1}}}`), 0o644); err != nil {
+		if err := os.WriteFile(cfg, []byte(`{"vaults":{"a":{"path":`+q(root)+`,"ts":1}}}`), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}

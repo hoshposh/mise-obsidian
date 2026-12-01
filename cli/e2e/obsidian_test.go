@@ -481,6 +481,14 @@ func obsidianToml(pins ...string) string {
 	return b.String()
 }
 
+// obsidianReloadToml is obsidianToml with the hook asking obsidian-mise to
+// reload the open vault after the sync.
+func obsidianReloadToml(pins ...string) string {
+	return strings.Replace(obsidianToml(pins...),
+		`postinstall = "obsidian-mise sync"`,
+		`postinstall = "obsidian-mise sync --reload-obsidian"`, 1)
+}
+
 func TestObsidianParseOutput(t *testing.T) {
 	cases := []struct {
 		in, want string

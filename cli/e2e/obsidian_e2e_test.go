@@ -6,6 +6,7 @@ package e2e
 // the files a sync writes. See obsidian_test.go for the setup they need.
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hoshposh/mise-obsidian/cli/internal/obsidian"
 )
 
 func TestObsidianLoadsSyncedPlugin(t *testing.T) {
@@ -246,4 +249,102 @@ func TestObsidianLoadsSymlinkedDevPluginAfterSync(t *testing.T) {
 
 	waitLoaded(t, map[string]string{alphaID: "0.0.0-dev"})
 	expectNoErrors(t)
+}
+
+// With --reload-obsidian the hook reloads the open vault right after the sync,
+// before Obsidian's delayed rewrite of community-plugins.json can undo it (the
+// two tests above pin that rewrite when nothing reloads).
+
+// syncAndAwaitReload runs `mise install` with the vault open and waits for the
+// reload the hook triggers to finish.
+func syncAndAwaitReload(t *testing.T, s *Sandbox, vault string) string {
+	t.Helper()
+	mustObsidian(t, "eval", "code=window.__miseE2EStale = true")
+	out := mustMise(t, s, vault, "install")
+	if !strings.Contains(out, "Reloaded Obsidian (vault "+obsidianVault+").") {
+		t.Fatalf("install output lacks the reload line:\n%s", out)
+	}
+	waitFor(t, "the hook's reload to finish", 30*time.Second, func() (bool, string, error) {
+		var ready bool
+		err := evalJSON("window.__miseE2EStale !== true && app.workspace.layoutReady", &ready)
+		return ready, fmt.Sprint(ready), err
+	})
+	keepAwake(t)
+	return out
+}
+
+// holdsFor checks cond every 150ms for d and fails at the first violation.
+func holdsFor(t *testing.T, d time.Duration, what string, cond func() (bool, string)) {
+	t.Helper()
+	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(150 * time.Millisecond) {
+		if ok, got := cond(); !ok {
+			t.Fatalf("%s broke: %s", what, got)
+		}
+	}
+}
+
+func TestObsidianReloadFlagKeepsRemoval(t *testing.T) {
+	s, vault := newObsidianSandbox(t, obsidianToml(alphaID, "1.0.0", betaID, "1.0.0"))
+	mustMise(t, s, vault, "install")
+	reloadVault(t)
+	keepAwake(t)
+	waitLoaded(t, map[string]string{alphaID: "1.0.0", betaID: "1.0.0"})
+
+	writeFile(t, filepath.Join(vault, "mise.toml"), obsidianReloadToml(alphaID, "1.0.0"))
+	syncAndAwaitReload(t, s, vault)
+	holdsFor(t, 10*time.Second, betaID+" stays out of community-plugins.json", func() (bool, string) {
+		got := readEnabled(t, vault)
+		return !slices.Contains(got, betaID), fmt.Sprint(got)
+	})
+	waitLoaded(t, map[string]string{alphaID: "1.0.0"})
+}
+
+func TestObsidianReloadFlagKeepsNewPluginBesideUpgrade(t *testing.T) {
+	s, vault := newObsidianSandbox(t, obsidianToml(alphaID, "1.0.0"))
+	mustMise(t, s, vault, "install")
+	reloadVault(t)
+	keepAwake(t)
+	waitLoaded(t, map[string]string{alphaID: "1.0.0"})
+
+	writeFile(t, filepath.Join(vault, "mise.toml"), obsidianReloadToml(alphaID, "1.1.0", betaID, "1.0.0"))
+	syncAndAwaitReload(t, s, vault)
+	holdsFor(t, 10*time.Second, betaID+" stays enabled", func() (bool, string) {
+		got := readEnabled(t, vault)
+		return slices.Contains(got, betaID), fmt.Sprint(got)
+	})
+	waitLoaded(t, map[string]string{alphaID: "1.1.0", betaID: "1.0.0"})
+	expectNoErrors(t)
+}
+
+func TestObsidianReloadFlagLeavesClosedVaultClosed(t *testing.T) {
+	s, vault := newObsidianSandbox(t, obsidianToml(alphaID, "1.0.0"))
+	mustMise(t, s, vault, "install")
+	reloadVault(t)
+	waitLoaded(t, map[string]string{alphaID: "1.0.0"})
+
+	closeVault(t)
+	isOpen := func() bool {
+		open, err := (&obsidian.Client{ConfigPath: obsidian.System().ConfigPath}).VaultOpen(vault)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return open
+	}
+	if isOpen() {
+		t.Fatal("obsidian.json still marks the vault open after closeVault")
+	}
+	writeFile(t, filepath.Join(vault, "mise.toml"), obsidianReloadToml(alphaID, "1.1.0"))
+	out := mustMise(t, s, vault, "install")
+	if strings.Contains(out, "Reloaded Obsidian") {
+		t.Errorf("reloaded a closed vault:\n%s", out)
+	}
+	if !strings.Contains(out, "Reload Obsidian to pick up plugin changes.") {
+		t.Errorf("install output lacks the usual reminder:\n%s", out)
+	}
+	time.Sleep(3 * time.Second)
+	if isOpen() {
+		t.Error("the sync opened the closed vault")
+	}
+	openVault(t)
+	waitLoaded(t, map[string]string{alphaID: "1.1.0"})
 }

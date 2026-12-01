@@ -101,3 +101,22 @@ the anti-goal "never open a closed vault" depends on it.
 
 Exact package/file names inside `internal/obsidian`; timeouts within the ranges above; how the fake
 socket is created in tests.
+
+## Verified (Task 1)
+
+Obsidian 1.15.1 (installer 1.12.4), Linux, 2026-11-30, against `mise-e2e-vault`:
+
+- **`open` tracks the window.** `obsidian.json` entry: `"open": true` while open → the key is
+  **absent** after the window closes → `"open": true` again after any CLI call reopens it. So
+  "open" means `"open": true`; absent or `false` means closed.
+- **Every CLI call targeting a closed vault reopens it**, even one that then fails (a call made while
+  the window was still loading printed `Error: Command "vault" not found…` but the vault opened).
+- **Exit status is always 0**, success or failure. Failures print a line starting `Error: `:
+  - `command id=no-such-command` → `Error: Command "no-such-command" not found. Use "commands" to list available command IDs.`
+  - unknown subcommand → `Error: Command "no-such-subcommand" not found. It may require a plugin to be enabled.`
+- **Success of the reload** prints exactly `Executed: app:reload`. Detection rule for Task 2: the
+  reload succeeded only if stdout contains the line `Executed: app:reload`; otherwise it failed, and
+  the reason is the output (trimmed).
+- **`obsidian vaults verbose`** prints one `<name>\t<path>` line per known vault, exit 0.
+- Not probed: `vault=<unknown name>` (could open a vault picker; not needed, since names are only
+  ever taken from `vaults verbose`).
